@@ -203,18 +203,31 @@ const loadPartNames = memo(async () => {
   return names;
 });
 
-/** part_num → (color_id → element_id) */
+/**
+ * Numéros d'élément LEGO (7 chiffres, imprimés dans les notices / magazines) :
+ * un élément = une forme (part_num) dans UNE couleur. Une même forme+couleur
+ * peut avoir plusieurs numéros d'élément (rééditions).
+ */
 const loadElements = memo(async () => {
-  const byPart = new Map<string, Map<number, string>>();
+  const byPart = new Map<string, Map<number, string[]>>();
+  const byElement = new Map<string, { partNum: string; colorId: number }>();
   await eachRow("elements", (c) => {
     const part = c[1];
     const color = Number(c[2]);
     let m = byPart.get(part);
     if (!m) byPart.set(part, (m = new Map()));
-    if (!m.has(color)) m.set(color, c[0]);
+    const list = m.get(color);
+    if (list) list.push(c[0]);
+    else m.set(color, [c[0]]);
+    byElement.set(c[0], { partNum: part, colorId: color });
   });
-  return byPart;
+  return { byPart, byElement };
 });
+
+export async function findElement(elementId: string) {
+  const { byElement } = await loadElements();
+  return byElement.get(elementId.trim()) || null;
+}
 
 /** set_num (ou fig_num) → id d'inventaire (version la plus basse) */
 const loadInventories = memo(async () => {
@@ -352,7 +365,7 @@ export async function getSetPartsFromDumps(setNum: string): Promise<LegoPart[] |
   const cached = inventoryCache.get(info.setNum);
   if (cached) return cached.map((p) => ({ ...p }));
 
-  const [inventories, colors, names, elements] = await Promise.all([
+  const [inventories, colors, names, { byPart: elements }] = await Promise.all([
     loadInventories(),
     loadColors(),
     loadPartNames(),
@@ -396,7 +409,10 @@ export async function getSetPartsFromDumps(setNum: string): Promise<LegoPart[] |
       return;
     }
     const color = colors.get(colorId);
-    const elementId = elements.get(partNum)?.get(colorId);
+    const elementIds = elements.get(partNum)?.get(colorId) || [];
+    const fromImg = /\/elements\/(\d+)\.jpg/.exec(c[5] || "")?.[1];
+    if (fromImg && !elementIds.includes(fromImg)) elementIds.unshift(fromImg);
+    const elementId = fromImg || elementIds[0];
     parts.set(key, {
       partNum,
       name: names.get(partNum) || `Pièce ${partNum}`,
@@ -407,6 +423,7 @@ export async function getSetPartsFromDumps(setNum: string): Promise<LegoPart[] |
       missingQty: 0,
       imgUrl: c[5] || (elementId ? elementImageUrl(elementId) : ""),
       elementId,
+      elementIds: elementIds.length ? elementIds : undefined,
     });
     },
     (raw) => prefixes.some((p) => raw.startsWith(p))
@@ -475,6 +492,7 @@ export interface PartLookup {
   color: LegoColor | null;
   imgUrl: string;
   elementId?: string;
+  elementIds?: string[];
   /** Couleurs dans lesquelles la pièce existe (d'après les éléments LEGO) */
   availableColors: LegoColor[];
 }
@@ -486,7 +504,7 @@ export async function lookupPartFromDumps(
   partNumRaw: string,
   colorQuery?: string | number | null
 ): Promise<PartLookup> {
-  const [names, elements, colors] = await Promise.all([
+  const [names, { byPart: elements, byElement }, colors] = await Promise.all([
     loadPartNames(),
     loadElements(),
     loadColors(),
@@ -502,13 +520,11 @@ export async function lookupPartFromDumps(
     }
   }
   // Un numéro d'élément LEGO (ex: 4211398, imprimé sous la pièce/sur la notice) ?
-  if (!names.has(partNum) && /^\d{6,7}$/.test(partNum)) {
-    for (const [p, m] of elements) {
-      for (const [colorId, el] of m) {
-        if (el === partNum) {
-          return lookupPartFromDumps(p, colorQuery ?? colorId);
-        }
-      }
+  if (!names.has(partNum) && /^\d{6,8}$/.test(partNum)) {
+    const el = byElement.get(partNum);
+    if (el) {
+      const res = await lookupPartFromDumps(el.partNum, el.colorId);
+      return { ...res, elementId: partNum, imgUrl: elementImageUrl(partNum) };
     }
   }
 
@@ -528,9 +544,11 @@ export async function lookupPartFromDumps(
 
   let imgUrl = "";
   let elementId: string | undefined;
+  let elementIds: string[] | undefined;
   if (color && byColor?.has(color.id)) {
-    elementId = byColor.get(color.id);
-    imgUrl = elementImageUrl(elementId!);
+    elementIds = byColor.get(color.id);
+    elementId = elementIds![elementIds!.length - 1];
+    imgUrl = elementImageUrl(elementId);
   }
 
   if (!imgUrl && found) {
@@ -569,6 +587,7 @@ export async function lookupPartFromDumps(
     color,
     imgUrl,
     elementId,
+    elementIds,
     availableColors,
   };
 }

@@ -11,25 +11,28 @@ function isLocalHost(hostname: string) {
 /** Bouton qui affiche un QR code pour ouvrir l'app sur un téléphone */
 export default function QrShareButton() {
   const [open, setOpen] = useState(false);
-  const [urls, setUrls] = useState<string[]>([]);
+  const [urls, setUrls] = useState<Array<{ url: string; label: string }>>([]);
   const [selected, setSelected] = useState(0);
   const [qr, setQr] = useState<string>("");
 
   useEffect(() => {
     if (!open) return;
     const here = window.location.origin + "/";
-    if (!isLocalHost(window.location.hostname)) {
-      setUrls([here]);
-      return;
-    }
-    // Ouvert en localhost : on propose l'adresse du PC sur le Wi-Fi
+    // On propose toujours l'adresse du PC sur le Wi-Fi (http simple + https caméra)
     fetch("/api/lan-url")
       .then((r) => r.json())
-      .then((d) => setUrls(d.urls?.length ? d.urls : [here]))
-      .catch(() => setUrls([here]));
+      .then((d) => {
+        const list: Array<{ url: string; label: string }> = d.urls || [];
+        if (!list.length || !isLocalHost(window.location.hostname) && !list.some((u) => u.url === here)) {
+          list.unshift({ url: here, label: "Cette adresse" });
+        }
+        setUrls(list);
+      })
+      .catch(() => setUrls([{ url: here, label: "Cette adresse" }]));
   }, [open]);
 
-  const url = urls[selected] || urls[0] || "";
+  const current = urls[selected] || urls[0];
+  const url = current?.url || "";
 
   useEffect(() => {
     if (!url) return;
@@ -74,17 +77,23 @@ export default function QrShareButton() {
               )}
             </div>
             <p className="mt-3 font-mono text-sm text-amber-300 break-all">{url}</p>
+            {url.startsWith("https://") && (
+              <p className="mt-1 text-[11px] text-zinc-400">
+                Le téléphone affichera « connexion non privée » : c&apos;est normal (certificat de votre PC).
+                Touchez « Paramètres avancés » puis « Continuer ».
+              </p>
+            )}
             {urls.length > 1 && (
               <div className="mt-3 flex flex-wrap justify-center gap-1.5">
                 {urls.map((u, i) => (
                   <button
-                    key={u}
+                    key={u.url}
                     onClick={() => setSelected(i)}
                     className={`px-2 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
                       i === selected ? "bg-amber-400 text-zinc-950" : "bg-zinc-800 text-zinc-300"
                     }`}
                   >
-                    {u.replace(/^https?:\/\//, "").replace(/\/$/, "")}
+                    {u.label}
                   </button>
                 ))}
               </div>

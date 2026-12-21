@@ -8,6 +8,8 @@ export interface LegoPart {
   missingQty: number;
   imgUrl: string;
   elementId?: string;
+  /** Tous les numéros d'élément LEGO (forme + couleur) connus pour cette pièce */
+  elementIds?: string[];
 }
 
 export interface LegoSet {

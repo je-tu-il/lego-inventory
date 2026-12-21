@@ -30,3 +30,6 @@ yarn-debug.log*
 *.tsbuildinfo
 next-env.d.ts
 qr-telephone.png
+
+# donnees partagees de la famille (serveur local)
+/data/

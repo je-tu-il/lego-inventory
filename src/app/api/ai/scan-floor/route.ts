@@ -1,101 +1,88 @@
-import { GoogleGenAI } from "@google/genai";
 import { NextResponse } from "next/server";
+import { Type, type Part } from "@google/genai";
+import { aiErrorResponse, fetchImagePart, geminiJson, inlineImage } from "@/lib/gemini";
 
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+interface Target {
+  partNum: string;
+  colorId: number;
+  name: string;
+  colorName: string;
+  imgUrl?: string;
+}
+
+/**
+ * POST {imageBase64, targets: [...]} → retrouve les pièces cherchées dans une photo de vrac.
+ * On envoie à l'IA l'image de référence de chaque pièce cherchée (bien plus fiable qu'un nom).
+ */
 export async function POST(request: Request) {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json(
-      {
-        error:
-          "Clé GEMINI_API_KEY manquante. Ajoutez-la dans les variables d'environnement Vercel (ou .env.local).",
-      },
-      { status: 503 }
-    );
+  const body = (await request.json().catch(() => ({}))) as {
+    imageBase64?: string;
+    targets?: Target[];
+  };
+  if (!body.imageBase64) {
+    return NextResponse.json({ error: "Image manquante." }, { status: 400 });
+  }
+  const targets = (body.targets || []).slice(0, 8);
+  if (targets.length === 0) {
+    return NextResponse.json({ matches: [], error: "Choisissez au moins une pièce à chercher." });
   }
 
   try {
-    const body = (await request.json()) as {
-      imageBase64?: string;
-      mimeType?: string;
-      missingParts?: Array<{
-        partNum: string;
-        name: string;
-        colorName: string;
-        totalMissing: number;
-      }>;
-    };
-
-    if (!body.imageBase64) {
-      return NextResponse.json({ error: "Image manquante." }, { status: 400 });
-    }
-
-    if (!body.missingParts || body.missingParts.length === 0) {
-      return NextResponse.json({ matches: [] });
-    }
-
-    const base64Data = body.imageBase64.replace(/^data:image\/\w+;base64,/, "");
-    const mimeType = body.mimeType || "image/jpeg";
-
-    const listText = body.missingParts
-      .slice(0, 60)
-      .map(
-        (p) =>
-          `- Ref ${p.partNum} | ${p.name} | Couleur: ${p.colorName} (manque x${p.totalMissing})`
-      )
-      .join("\n");
-
-    const ai = new GoogleGenAI({ apiKey });
-    const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: base64Data,
-              },
-            },
-            {
-              text: `Tu analyses une image caméra d'un sol ou d'une table recouverte de pièces LEGO en vrac.
-Voici la liste des pièces MANQUANTES que l'utilisateur recherche :
-${listText}
-
-Cherche attentivement si une ou plusieurs de ces pièces manquantes (forme + couleur correspondantes) sont visibles sur l'image.
-Ne renvoie QUE les correspondances plausibles (confidence >= 0.55). Si aucune pièce manquante n'est visible, renvoie {"matches": []}.
-
-Réponds UNIQUEMENT en JSON valide :
-{
-  "matches": [
-    {
-      "partNum": "3023",
-      "partName": "Plate 1 x 2",
-      "colorName": "Red",
-      "confidence": 0.85,
-      "locationHint": "En haut à gauche près d'une brique grise",
-      "box": [120, 200, 220, 310]
-    }
-  ]
-}
-Note: "box" est [ymin, xmin, ymax, xmax] normalisé entre 0 et 1000.`,
-            },
-          ],
-        },
-      ],
-      config: {
-        responseMimeType: "application/json",
-      },
+    const refs = await Promise.all(targets.map((t) => (t.imgUrl ? fetchImagePart(t.imgUrl) : null)));
+    const parts: Part[] = [];
+    targets.forEach((t, i) => {
+      parts.push({ text: `Pièce cherchée n°${i} : ${t.name} — couleur ${t.colorName} (ref ${t.partNum})` });
+      if (refs[i]) parts.push(refs[i]!);
+    });
+    parts.push({ text: "Photo du tas de pièces LEGO :" });
+    parts.push(inlineImage(body.imageBase64));
+    parts.push({
+      text: `Trouve dans la photo du tas les pièces cherchées (même forme ET même couleur que les images de référence).
+Pour chaque pièce trouvée, renvoie son numéro, une confiance 0-1, une indication de position en français (courte) et une boîte [ymin, xmin, ymax, xmax] normalisée 0-1000.
+Ne renvoie que les correspondances avec confiance >= 0.5. Si rien n'est visible, matches = [].`,
     });
 
-    const text = response.text || '{"matches":[]}';
-    const parsed = JSON.parse(text) as { matches?: unknown[] };
-    return NextResponse.json({ matches: parsed.matches || [] });
-  } catch (err) {
-    console.error("Gemini scan-floor error:", err);
-    return NextResponse.json(
-      { error: "Erreur lors de l'analyse vidéo IA." },
-      { status: 500 }
+    const { data, usage } = await geminiJson<{
+      matches?: Array<{ target: number; confidence: number; locationHint: string; box: number[] }>;
+    }>(
+      parts,
+      {
+        type: Type.OBJECT,
+        properties: {
+          matches: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                target: { type: Type.INTEGER },
+                confidence: { type: Type.NUMBER },
+                locationHint: { type: Type.STRING },
+                box: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+              },
+              required: ["target", "confidence", "locationHint", "box"],
+            },
+          },
+        },
+        required: ["matches"],
+      },
+      600
     );
+
+    const matches = (data.matches || [])
+      .filter((m) => targets[m.target] && m.confidence >= 0.5)
+      .map((m) => ({
+        ...targets[m.target],
+        confidence: m.confidence,
+        locationHint: m.locationHint,
+        box: Array.isArray(m.box) && m.box.length === 4 ? m.box : undefined,
+      }));
+
+    return NextResponse.json({ matches, usage });
+  } catch (err) {
+    const e = aiErrorResponse(err);
+    return NextResponse.json(e.body, { status: e.status });
   }
 }

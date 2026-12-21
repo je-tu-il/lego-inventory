@@ -28,6 +28,14 @@ export async function GET(request: Request) {
     }
   }
 
-  const urls = ips.map((ip) => `${proto}://${ip}${port ? `:${port}` : ""}/`);
+  const httpsPort = process.env.BV_HTTPS_PORT;
+  const urls: Array<{ url: string; label: string }> = [];
+  for (const ip of ips) {
+    const httpUrl = process.env.BV_HTTP_PORT
+      ? `http://${ip}:${process.env.BV_HTTP_PORT}/`
+      : `${proto}://${ip}${port ? `:${port}` : ""}/`;
+    urls.push({ url: httpUrl, label: "Simple" });
+    if (httpsPort) urls.push({ url: `https://${ip}:${httpsPort}/`, label: "Avec caméra en direct" });
+  }
   return NextResponse.json({ urls });
 }

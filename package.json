@@ -7,8 +7,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "lan": "next build && next start -H 0.0.0.0 -p 3100",
-    "dev:lan": "next dev -H 0.0.0.0 -p 3100"
+    "lan": "next build && node server.mjs",
+    "dev:lan": "node server.mjs --dev"
   },
   "dependencies": {
     "@google/genai": "^1.0.0",
@@ -16,7 +16,8 @@
     "next": "^15.2.0",
     "qrcode": "^1.5.4",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "selfsigned": "^5.5.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
