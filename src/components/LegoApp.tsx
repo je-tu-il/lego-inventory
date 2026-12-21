@@ -21,6 +21,7 @@ import { LegoPart, LegoSet, MissingPartEntry, SetSearchResult } from "@/types/le
 import SetDetailModal from "@/components/SetDetailModal";
 import FloorScanner from "@/components/FloorScanner";
 import LegoImage, { partImageSources, setImageSources } from "@/components/LegoImage";
+import QrShareButton from "@/components/QrShareButton";
 
 const STORAGE_KEY = "brickvault_sets_v1";
 
@@ -446,6 +447,7 @@ export default function LegoApp() {
                 {activeDevices} appareil{activeDevices > 1 ? "s" : ""}
               </span>
             </div>
+            <QrShareButton />
             <button
               onClick={handleExportJson}
               title="Sauvegarder (Export JSON)"

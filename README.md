@@ -15,6 +15,16 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 - **Méga Inventaire** : vue consolidée de toutes les pièces manquantes tous sets confondus, avec export/import JSON.
 - **Scan Sol IA (Caméra)** : filmez votre sol de LEGO en direct (ou importez une photo), l'IA encadre les pièces manquantes repérées et permet de les marquer trouvées en 1 clic.
 
+## Tester sur téléphone (réseau Wi-Fi local)
+
+```bash
+npm install
+npm run lan
+```
+Le serveur écoute sur le port `3100` de toutes les interfaces. Ouvrez http://localhost:3100 sur le PC puis cliquez sur l'icône **QR code** en haut à droite : scannez-le avec le téléphone (connecté au même Wi-Fi). Pour le développement avec rechargement à chaud : `npm run dev:lan`.
+
+> La caméra en direct (Scan Sol IA) exige HTTPS sur téléphone : en HTTP local, utilisez l'import de photo.
+
 ## Déploiement GitHub (privé) + Vercel
 
 1. **Variables d'environnement à configurer dans Vercel** (Settings → Environment Variables) :
