@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useMemo, useState, useRef } from "react";
-import { useRouter } from "next/navigation";
 import {
   Blocks,
   Plus,
@@ -10,13 +9,13 @@ import {
   Trash2,
   AlertCircle,
   ScanSearch,
-  LogOut,
   Download,
   Upload,
   Loader2,
   CheckCircle2,
   Package,
   Minus,
+  MonitorSmartphone,
 } from "lucide-react";
 import { LegoSet, MissingPartEntry, SetSearchResult } from "@/types/lego";
 import SetDetailModal from "@/components/SetDetailModal";
@@ -27,10 +26,10 @@ const STORAGE_KEY = "brickvault_sets_v1";
 type Tab = "sets" | "missing" | "scanner";
 
 export default function LegoApp() {
-  const router = useRouter();
   const [tab, setTab] = useState<Tab>("sets");
   const [sets, setSets] = useState<LegoSet[]>([]);
   const [hydrated, setHydrated] = useState(false);
+  const [activeDevices, setActiveDevices] = useState<number>(1);
 
   // Recherche & ajout de sets
   const [query, setQuery] = useState("");
@@ -68,6 +67,37 @@ export default function LegoApp() {
       // ignore
     }
   }, [sets, hydrated]);
+
+  // Suivi en direct du nombre d'appareils sur le site
+  useEffect(() => {
+    let deviceId = sessionStorage.getItem("brickvault_device_id");
+    if (!deviceId) {
+      deviceId = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      sessionStorage.setItem("brickvault_device_id", deviceId);
+    }
+
+    async function ping() {
+      try {
+        const res = await fetch("/api/presence", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ deviceId }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (typeof data.activeDevices === "number") {
+            setActiveDevices(data.activeDevices);
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    ping();
+    const interval = setInterval(ping, 10000);
+    return () => clearInterval(interval);
+  }, []);
 
   // Suggestions de sets (debounced)
   useEffect(() => {
@@ -249,12 +279,6 @@ export default function LegoApp() {
     if (importInputRef.current) importInputRef.current.value = "";
   }
 
-  async function handleLogout() {
-    await fetch("/api/auth/logout", { method: "POST" });
-    router.push("/login");
-    router.refresh();
-  }
-
   const filteredMegaMissing = megaMissing.filter((m) => {
     if (!missingSearch.trim()) return true;
     const q = missingSearch.toLowerCase();
@@ -319,6 +343,16 @@ export default function LegoApp() {
           </nav>
 
           <div className="flex items-center gap-1.5">
+            <div
+              title="Nombre d'appareils actuellement connectés sur le site"
+              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <MonitorSmartphone className="w-3.5 h-3.5" />
+              <span>
+                {activeDevices} appareil{activeDevices > 1 ? "s" : ""}
+              </span>
+            </div>
             <button
               onClick={handleExportJson}
               title="Sauvegarder (Export JSON)"
@@ -339,13 +373,6 @@ export default function LegoApp() {
               className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
             >
               <Upload className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleLogout}
-              title="Se déconnecter"
-              className="p-2 rounded-xl bg-zinc-900 hover:bg-red-500/20 border border-zinc-800 text-zinc-400 hover:text-red-300 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </div>
