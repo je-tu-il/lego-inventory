@@ -80,7 +80,14 @@ export async function POST(request: Request) {
 
   resetAttempts(ip);
   const token = createSessionToken(username.trim());
+  const isHttps =
+    request.headers.get("x-forwarded-proto") === "https" ||
+    request.url.startsWith("https://");
   const response = NextResponse.json({ ok: true, username: username.trim() });
-  response.cookies.set(SESSION_COOKIE_NAME, token, SESSION_COOKIE_OPTIONS);
+  response.cookies.set(SESSION_COOKIE_NAME, token, {
+    ...SESSION_COOKIE_OPTIONS,
+    secure: isHttps,
+    sameSite: "lax",
+  });
   return response;
 }
