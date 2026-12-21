@@ -1,15 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, BookOpen, Camera, Info, Loader2, Plus, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, BookOpen, Camera, CheckCircle2, Info, Loader2, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import type { LegoPart } from "@/types/lego";
 import PartTile from "@/components/PartTile";
-import { api, fileToJpeg, formatUsage, partMatches, type AiUsage, type FullSet } from "@/lib/client";
+import { api, fileToJpeg, formatUsage, partMatches, setStatus, type AiUsage, type FullSet } from "@/lib/client";
 
 interface SetViewProps {
   setId: string;
   rev: number;
   ownerName?: string;
+  meId: string;
+  nameOf: (profileId: string) => string;
   onClose: () => void;
   onChanged: () => void;
 }
@@ -18,7 +20,7 @@ type Candidate = LegoPart & { confidence: number; inSet: boolean };
 
 const PAGE = 120;
 
-export default function SetView({ setId, rev, ownerName, onClose, onChanged }: SetViewProps) {
+export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, onChanged }: SetViewProps) {
   const [set, setSet] = useState<FullSet | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -162,6 +164,44 @@ export default function SetView({ setId, rev, ownerName, onClose, onChanged }: S
     setAiError(null);
   }
 
+  // ---- Vérification du set (complet / il manque des pièces)
+  const [checking, setChecking] = useState(false);
+  async function setCheck(check: "complete" | "incomplete" | null) {
+    if (!set) return;
+    let clearMissing = false;
+    if (check === "complete" && totalMissing > 0) {
+      if (!confirm(`Il reste ${totalMissing} pièce${totalMissing > 1 ? "s" : ""} marquée${totalMissing > 1 ? "s" : ""} manquante${totalMissing > 1 ? "s" : ""}. Les considérer comme retrouvées ?`)) return;
+      clearMissing = true;
+    }
+    setChecking(true);
+    pendingRef.current++;
+    try {
+      const d = await api<{ check: FullSet["check"] | null }>(`/api/store/sets/${setId}`, {
+        method: "PATCH",
+        json: { check, by: meId, clearMissing },
+      });
+      setSet((s) =>
+        s
+          ? {
+              ...s,
+              check: d.check ?? undefined,
+              parts: clearMissing ? s.parts.map((p) => ({ ...p, missingQty: 0 })) : s.parts,
+            }
+          : s
+      );
+      navigator.vibrate?.(30);
+      if (check === "incomplete" && totalMissing === 0) {
+        setNotice("Touchez maintenant les pièces qui manquent.");
+      }
+    } catch (e) {
+      setNotice((e as Error).message);
+    } finally {
+      pendingRef.current--;
+      setChecking(false);
+      onChanged();
+    }
+  }
+
   async function handleDelete() {
     if (!set || !confirm(`Supprimer « ${set.name} » de la collection ?`)) return;
     await api(`/api/store/sets/${setId}`, { method: "DELETE" });
@@ -254,7 +294,7 @@ export default function SetView({ setId, rev, ownerName, onClose, onChanged }: S
       </header>
 
       {/* Grille des pièces */}
-      <main className="flex-1 overflow-y-auto px-3 pt-3 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+      <main className="flex-1 overflow-y-auto px-3 pt-3 pb-4">
         {error && <p className="text-sm text-red-300">{error}</p>}
         {!set && !error && (
           <div className="flex justify-center py-16 text-zinc-500">
@@ -305,8 +345,22 @@ export default function SetView({ setId, rev, ownerName, onClose, onChanged }: S
         )}
       </main>
 
+      {/* Barre de vérification */}
+      {set && (
+        <footer className="shrink-0 border-t border-zinc-800 bg-zinc-950 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+          <CheckBar
+            status={setStatus(set)}
+            missing={totalMissing}
+            who={set.check ? nameOf(set.check.by) : ""}
+            at={set.check?.at}
+            busy={checking}
+            onCheck={setCheck}
+          />
+        </footer>
+      )}
+
       {notice && (
-        <div className="fixed left-3 right-3 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 px-4 py-3 rounded-xl bg-zinc-800 text-sm text-zinc-100 shadow-lg border border-zinc-700">
+        <div className="fixed left-3 right-3 bottom-[max(5rem,env(safe-area-inset-bottom))] z-50 px-4 py-3 rounded-xl bg-zinc-800 text-sm text-zinc-100 shadow-lg border border-zinc-700">
           {notice}
         </div>
       )}
@@ -356,6 +410,79 @@ export default function SetView({ setId, rev, ownerName, onClose, onChanged }: S
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function CheckBar({
+  status,
+  missing,
+  who,
+  at,
+  busy,
+  onCheck,
+}: {
+  status: "todo" | "complete" | "incomplete";
+  missing: number;
+  who: string;
+  at?: string;
+  busy: boolean;
+  onCheck: (c: "complete" | "incomplete" | null) => void;
+}) {
+  const when = at ? new Date(at).toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "";
+  if (status === "todo") {
+    return (
+      <div>
+        <p className="text-[11px] text-zinc-400 mb-1.5">Set pas encore vérifié. Une fois vérifié :</p>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            onClick={() => onCheck("complete")}
+            disabled={busy}
+            className="py-3 rounded-xl bg-emerald-500 text-zinc-950 font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <CheckCircle2 className="w-4.5 h-4.5" /> Il est complet
+          </button>
+          <button
+            onClick={() => onCheck("incomplete")}
+            disabled={busy}
+            className="py-3 rounded-xl bg-red-600 text-white font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+          >
+            <AlertTriangle className="w-4.5 h-4.5" /> Il en manque
+          </button>
+        </div>
+      </div>
+    );
+  }
+  const complete = status === "complete";
+  return (
+    <div
+      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl ${
+        complete ? "bg-emerald-500/15 text-emerald-300" : "bg-red-600/15 text-red-300"
+      }`}
+    >
+      {complete ? <CheckCircle2 className="w-5 h-5 shrink-0" /> : <AlertTriangle className="w-5 h-5 shrink-0" />}
+      <div className="flex-1 min-w-0">
+        <p className="text-sm font-bold leading-tight">
+          {complete
+            ? "Vérifié : complet"
+            : missing > 0
+              ? `Vérifié : ${missing} pièce${missing > 1 ? "s" : ""} manquante${missing > 1 ? "s" : ""}`
+              : "Vérifié : il manque des pièces"}
+        </p>
+        <p className="text-[11px] opacity-70 truncate">
+          {complete ? "" : missing === 0 ? "Touchez les pièces qui manquent · " : ""}
+          par {who} · {when}
+        </p>
+      </div>
+      <button
+        onClick={() => onCheck(null)}
+        disabled={busy}
+        aria-label="Annuler la vérification"
+        title="Annuler la vérification"
+        className="p-2 rounded-lg bg-black/20 cursor-pointer"
+      >
+        {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Undo2 className="w-4 h-4" />}
+      </button>
     </div>
   );
 }

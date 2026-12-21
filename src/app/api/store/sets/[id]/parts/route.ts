@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { lookupPartFromDumps } from "@/lib/rebrickable-dumps";
-import { mutate, readStore } from "@/lib/store";
+import { countMissing, mutate, readStore, syncCheck } from "@/lib/store";
 import type { LegoPart } from "@/types/lego";
 
 export const runtime = "nodejs";
@@ -37,11 +37,13 @@ export async function POST(request: Request, ctx: Ctx) {
     const part = await mutate((d) => {
       const set = d.sets.find((s) => s.id === id);
       if (!set) return null;
+      const before = countMissing(set);
       const colorId = info.color?.id ?? -1;
       const existing = set.parts.find((p) => p.partNum === info.partNum && p.colorId === colorId);
       if (existing) {
         existing.missingQty = Math.min(existing.quantity, existing.missingQty + qty);
         set.updatedAt = new Date().toISOString();
+        syncCheck(set, before);
         return existing;
       }
       const p: LegoPart = {
@@ -58,6 +60,7 @@ export async function POST(request: Request, ctx: Ctx) {
       };
       set.parts.unshift(p);
       set.updatedAt = new Date().toISOString();
+      syncCheck(set, before);
       return p;
     });
     return NextResponse.json({ part, found: info.found });
@@ -71,10 +74,12 @@ export async function POST(request: Request, ctx: Ctx) {
     const set = d.sets.find((s) => s.id === id);
     const p = set?.parts.find((x) => x.partNum === body.partNum && x.colorId === body.colorId);
     if (!set || !p) return null;
+    const before = countMissing(set);
     const target =
       typeof body.missingQty === "number" ? body.missingQty : p.missingQty + (Number(body.delta) || 0);
     p.missingQty = Math.max(0, Math.min(p.quantity, Math.round(target)));
     set.updatedAt = new Date().toISOString();
+    syncCheck(set, before);
     return p;
   });
   if (!part) return NextResponse.json({ error: "Pièce introuvable." }, { status: 404 });

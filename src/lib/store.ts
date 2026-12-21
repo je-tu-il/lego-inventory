@@ -14,10 +14,18 @@ export interface Profile {
   createdAt: string;
 }
 
+/** Vérification à la main : « tout est là » ou « il manque des pièces » */
+export interface SetCheck {
+  status: "complete" | "incomplete";
+  at: string;
+  by: string;
+}
+
 export interface StoredSet extends LegoSet {
   id: string;
   ownerId: string;
   updatedAt: string;
+  check?: SetCheck;
 }
 
 /** Version allégée envoyée aux téléphones pour la liste (sans toutes les pièces) */
@@ -110,6 +118,23 @@ export function newProfile(name: string, existing: Profile[]): Profile {
 
 export function newStoredSet(base: LegoSet, ownerId: string): StoredSet {
   return { ...base, id: randomUUID(), ownerId, updatedAt: new Date().toISOString() };
+}
+
+/**
+ * Garde la vérification cohérente quand on marque / retrouve des pièces :
+ *  - un set « complet » où l'on marque une manquante devient « incomplet »
+ *  - un set « incomplet » dont on retrouve la dernière pièce devient « complet »
+ */
+export function syncCheck(set: StoredSet, missingBefore: number) {
+  if (!set.check) return;
+  const now = set.parts.reduce((a, p) => a + p.missingQty, 0);
+  if (now > 0 && set.check.status === "complete") set.check = { ...set.check, status: "incomplete" };
+  else if (now === 0 && missingBefore > 0 && set.check.status === "incomplete")
+    set.check = { ...set.check, status: "complete" };
+}
+
+export function countMissing(set: StoredSet) {
+  return set.parts.reduce((a, p) => a + p.missingQty, 0);
 }
 
 export function partKey(p: { partNum: string; colorId: number }) {

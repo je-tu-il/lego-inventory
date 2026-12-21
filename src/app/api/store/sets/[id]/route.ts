@@ -15,6 +15,33 @@ export async function GET(_req: Request, ctx: Ctx) {
   return NextResponse.json({ set, rev: data.rev });
 }
 
+/**
+ * PATCH {check: "complete" | "incomplete" | null, by, clearMissing?}
+ * → marque le set comme vérifié (complet / il manque des pièces) ou annule la vérification.
+ */
+export async function PATCH(request: Request, ctx: Ctx) {
+  const { id } = await ctx.params;
+  const body = (await request.json().catch(() => ({}))) as {
+    check?: "complete" | "incomplete" | null;
+    by?: string;
+    clearMissing?: boolean;
+  };
+  const result = await mutate((d) => {
+    const set = d.sets.find((s) => s.id === id);
+    if (!set) return null;
+    if (body.check === "complete" || body.check === "incomplete") {
+      if (body.check === "complete" && body.clearMissing) set.parts.forEach((p) => (p.missingQty = 0));
+      set.check = { status: body.check, at: new Date().toISOString(), by: String(body.by || set.ownerId) };
+    } else {
+      delete set.check;
+    }
+    set.updatedAt = new Date().toISOString();
+    return { check: set.check ?? null };
+  });
+  if (!result) return NextResponse.json({ error: "Set introuvable." }, { status: 404 });
+  return NextResponse.json(result);
+}
+
 /** DELETE → supprime le set */
 export async function DELETE(_req: Request, ctx: Ctx) {
   const { id } = await ctx.params;

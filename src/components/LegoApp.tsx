@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Blocks, Loader2, Package, Plus, ScanSearch, Search, Users, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Blocks, Check, Loader2, Package, Plus, ScanSearch, Search, Users, X } from "lucide-react";
 import type { LegoSet, SetSearchResult } from "@/types/lego";
 import LegoImage, { setImageSources } from "@/components/LegoImage";
 import QrShareButton from "@/components/QrShareButton";
 import SetView from "@/components/SetView";
 import MissingTab, { type MissingEntry } from "@/components/MissingTab";
 import PileFinder from "@/components/PileFinder";
-import { api, type Profile, type SetSummary } from "@/lib/client";
+import { api, setStatus, type Profile, type SetStatus, type SetSummary } from "@/lib/client";
 
 const PROFILE_KEY = "brickvault_profile_id";
 const LEGACY_KEY = "brickvault_sets_v1";
@@ -268,6 +268,8 @@ export default function LegoApp() {
           setId={openSetId}
           rev={rev}
           ownerName={openSet && openSet.ownerId !== me.id ? profileName(openSet.ownerId) : undefined}
+          meId={me.id}
+          nameOf={profileName}
           onClose={() => setOpenSetId(null)}
           onChanged={refresh}
         />
@@ -398,6 +400,14 @@ function SetsTab({
   const [searching, setSearching] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<SetStatus | "all">("all");
+
+  const counts = useMemo(() => {
+    const c = { all: sets.length, todo: 0, complete: 0, incomplete: 0 };
+    for (const s of sets) c[setStatus(s)]++;
+    return c;
+  }, [sets]);
+  const shown = filter === "all" ? sets : sets.filter((s) => setStatus(s) === filter);
 
   useEffect(() => {
     const q = query.trim();
@@ -496,7 +506,33 @@ function SetsTab({
         </div>
       )}
 
-      <div className="mt-4">
+      {sets.length > 0 && (
+        <div className="mt-3 flex gap-1.5 overflow-x-auto -mx-3 px-3 text-xs">
+          {(
+            [
+              ["all", "Tous", "bg-zinc-100 text-zinc-900"],
+              ["todo", "À vérifier", "bg-zinc-100 text-zinc-900"],
+              ["complete", "Complets", "bg-emerald-500 text-zinc-950"],
+              ["incomplete", "Incomplets", "bg-red-600 text-white"],
+            ] as const
+          ).map(([key, label, active]) => (
+            <button
+              key={key}
+              onClick={() => setFilter(key)}
+              className={`shrink-0 px-3 py-1.5 rounded-full font-semibold cursor-pointer ${
+                filter === key ? active : "bg-zinc-900 text-zinc-400"
+              }`}
+            >
+              {label} {counts[key]}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-3">
+        {sets.length > 0 && shown.length === 0 && (
+          <p className="py-10 text-center text-sm text-zinc-500">Aucun set dans cette catégorie.</p>
+        )}
         {sets.length === 0 ? (
           <p className="py-12 text-center text-sm text-zinc-500">
             Aucun set pour l&apos;instant.
@@ -505,10 +541,17 @@ function SetsTab({
           </p>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
-            {sets.map((s) => {
+            {shown.map((s) => {
               const missing = s.missing.reduce((a, p) => a + p.missingQty, 0);
+              const status = setStatus(s);
               return (
-                <button key={s.id} onClick={() => onOpen(s.id)} className="text-left rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden cursor-pointer active:scale-[0.98] transition">
+                <button
+                  key={s.id}
+                  onClick={() => onOpen(s.id)}
+                  className={`text-left rounded-2xl bg-zinc-900 overflow-hidden cursor-pointer active:scale-[0.98] transition border-2 ${
+                    status === "complete" ? "border-emerald-500" : status === "incomplete" ? "border-red-600" : "border-zinc-800"
+                  }`}
+                >
                   <div className="relative aspect-[4/3] bg-white flex items-center justify-center p-2">
                     <LegoImage
                       sources={setImageSources(s)}
@@ -516,6 +559,21 @@ function SetsTab({
                       className="max-h-full max-w-full object-contain"
                       placeholder={<Blocks className="w-10 h-10 text-zinc-300" />}
                     />
+                    {status === "complete" && (
+                      <span className="absolute top-1.5 left-1.5 w-7 h-7 rounded-full bg-emerald-500 text-zinc-950 flex items-center justify-center shadow" title="Vérifié complet">
+                        <Check className="w-4.5 h-4.5" strokeWidth={3.5} />
+                      </span>
+                    )}
+                    {status === "incomplete" && (
+                      <span className="absolute top-1.5 left-1.5 w-7 h-7 rounded-full bg-red-600 text-white flex items-center justify-center shadow" title="Vérifié : il manque des pièces">
+                        <AlertTriangle className="w-4 h-4" strokeWidth={2.5} />
+                      </span>
+                    )}
+                    {status === "todo" && (
+                      <span className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-zinc-900/80 text-zinc-200 text-[10px] font-semibold">
+                        À vérifier
+                      </span>
+                    )}
                     {missing > 0 && (
                       <span className="absolute top-1.5 right-1.5 min-w-6 h-6 px-1.5 rounded-full bg-red-600 text-white text-xs font-extrabold flex items-center justify-center">
                         {missing}
