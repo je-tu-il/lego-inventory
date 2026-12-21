@@ -4,7 +4,10 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 
 ## Fonctionnalités
 - **Authentification sécurisée + Anti-bruteforce** : connexion obligatoire (`Azer`), hash `scrypt` salé, comparaison en temps constant, cookies `HttpOnly; SameSite=Strict`, délai progressif et blocage 15 min après 5 échecs.
-- **Mes Sets LEGO** : recherche avec propositions en direct (API Rebrickable + catalogue intégré), liste complète des pièces, et lien direct vers le **manuel officiel LEGO**.
+- **Mes Sets LEGO** : recherche avec propositions en direct sur **tout le catalogue LEGO (25 000+ sets, recherche en français ou par numéro)**, liste complète des pièces avec images (minifigs incluses), et lien direct vers le **manuel officiel LEGO**.
+  - **Fonctionne sans aucune clé API** : l'app utilise les exports CSV publics et gratuits de Rebrickable (téléchargés et mis en cache côté serveur dans `/tmp`, rafraîchis tous les 7 jours). La clé `REBRICKABLE_API_KEY` reste optionnelle (données live).
+  - Ajout d'une pièce par référence (ex: `3023` + `rouge`, ou numéro d'élément `4211398`) : nom, couleur et image retrouvés automatiquement.
+  - Les sets/pièces enregistrés par une ancienne version sans image sont réparés automatiquement au chargement.
 - **3 façons de déclarer une pièce manquante** :
   1. En cochant / ajustant directement sur la pièce avec son image.
   2. Par sa référence (`partNum` + couleur).
@@ -16,7 +19,7 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 
 1. **Variables d'environnement à configurer dans Vercel** (Settings → Environment Variables) :
    - `GEMINI_API_KEY` : votre clé gratuite Google AI Studio (https://aistudio.google.com/apikey) pour l'identification photo & le scan sol vidéo.
-   - `REBRICKABLE_API_KEY` : votre clé gratuite Rebrickable (https://rebrickable.com/api/) pour accéder aux 20 000+ sets et listes de pièces complètes.
+   - `REBRICKABLE_API_KEY` (optionnelle) : clé gratuite Rebrickable (https://rebrickable.com/api/) pour des données live. Sans elle, le catalogue complet est chargé via les exports CSV publics.
    - `AUTH_SECRET` : une chaîne aléatoire longue (32+ caractères) pour signer les cookies de session.
 
 2. **Push vers un dépôt GitHub privé** :

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   X,
   BookOpen,
@@ -15,6 +15,61 @@ import {
   Hash,
 } from "lucide-react";
 import { LegoPart, LegoSet } from "@/types/lego";
+import LegoImage, { partImageSources, setImageSources } from "@/components/LegoImage";
+
+interface LookupResult {
+  partNum: string;
+  name: string;
+  found: boolean;
+  color: { id: number; name: string; rgb: string } | null;
+  imgUrl: string;
+  elementId?: string;
+}
+
+async function lookupPart(part: string, color: string): Promise<LookupResult | null> {
+  try {
+    const res = await fetch(
+      `/api/lego/parts/lookup?part=${encodeURIComponent(part)}&color=${encodeURIComponent(color)}`
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.result || null;
+  } catch {
+    return null;
+  }
+}
+
+let colorsPromise: Promise<Array<{ id: number; name: string; rgb: string }>> | null = null;
+function loadColorList() {
+  if (!colorsPromise) {
+    colorsPromise = fetch("/api/lego/colors")
+      .then((r) => r.json())
+      .then((d) => d.colors || [])
+      .catch(() => {
+        colorsPromise = null;
+        return [];
+      });
+  }
+  return colorsPromise!;
+}
+
+function partFromLookup(
+  info: LookupResult | null,
+  fallback: { partNum: string; name: string; colorName: string },
+  qty: number
+): LegoPart {
+  return {
+    partNum: info?.partNum || fallback.partNum,
+    name: info?.found ? info.name : fallback.name || info?.name || `Pièce ${fallback.partNum}`,
+    colorId: info?.color?.id ?? -(Math.floor(Math.random() * 100000) + 1000),
+    colorName: info?.color?.name || fallback.colorName || "Inconnue",
+    colorRgb: info?.color?.rgb || "888888",
+    quantity: qty,
+    missingQty: qty,
+    imgUrl: info?.imgUrl || "",
+    elementId: info?.elementId,
+  };
+}
 
 interface SetDetailModalProps {
   set: LegoSet;
@@ -47,6 +102,48 @@ export default function SetDetailModal({
   } | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [refLoading, setRefLoading] = useState(false);
+  const [refInfo, setRefInfo] = useState<string | null>(null);
+  const [colorList, setColorList] = useState<Array<{ id: number; name: string; rgb: string }>>([]);
+  const setRef = useRef(set);
+  setRef.current = set;
+
+  useEffect(() => {
+    loadColorList().then(setColorList);
+  }, []);
+
+  // Complète les pièces ajoutées sans image (anciennes versions de l'app)
+  useEffect(() => {
+    const missingImg = set.parts.filter((p) => !p.imgUrl).slice(0, 30);
+    if (missingImg.length === 0) return;
+    let cancelled = false;
+    (async () => {
+      for (const p of missingImg) {
+        const info = await lookupPart(p.partNum, p.colorName);
+        if (cancelled || !info) continue;
+        const current = setRef.current;
+        onUpdateSet({
+          ...current,
+          parts: current.parts.map((x) =>
+            x.partNum === p.partNum && x.colorId === p.colorId
+              ? {
+                  ...x,
+                  imgUrl: info.imgUrl || "",
+                  elementId: x.elementId || info.elementId,
+                  name: x.name.startsWith("Pièce ") && info.found ? info.name : x.name,
+                  colorRgb: x.colorRgb === "888888" && info.color ? info.color.rgb : x.colorRgb,
+                  colorName: info.color?.name || x.colorName,
+                }
+              : x
+          ),
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [set.setNum]);
 
   const filteredParts = set.parts.filter((p) => {
     if (onlyMissing && p.missingQty <= 0) return false;
@@ -80,44 +177,57 @@ export default function SetDetailModal({
     );
   }
 
-  function handleAddByRef(e: React.FormEvent) {
+  async function handleAddByRef(e: React.FormEvent) {
     e.preventDefault();
     const cleanRef = refNum.trim();
-    if (!cleanRef) return;
+    if (!cleanRef || refLoading) return;
+    setRefLoading(true);
+    setRefInfo(null);
 
-    const existingIdx = set.parts.findIndex(
+    const info = await lookupPart(cleanRef, refColor.trim());
+    const partNum = info?.partNum || cleanRef;
+    const colorName = info?.color?.name || refColor.trim();
+    const current = setRef.current;
+
+    const existingIdx = current.parts.findIndex(
       (p) =>
-        p.partNum.toLowerCase() === cleanRef.toLowerCase() &&
-        p.colorName.toLowerCase() === refColor.trim().toLowerCase()
+        p.partNum.toLowerCase() === partNum.toLowerCase() &&
+        (info?.color
+          ? p.colorId === info.color.id
+          : p.colorName.toLowerCase() === colorName.toLowerCase())
     );
 
     if (existingIdx >= 0) {
-      const updatedParts = [...set.parts];
+      const updatedParts = [...current.parts];
       const existing = updatedParts[existingIdx];
       const nextMissing = existing.missingQty + refQty;
       updatedParts[existingIdx] = {
         ...existing,
         quantity: Math.max(existing.quantity, nextMissing),
         missingQty: nextMissing,
+        imgUrl: existing.imgUrl || info?.imgUrl || "",
       };
-      onUpdateSet({ ...set, parts: updatedParts });
+      onUpdateSet({ ...current, parts: updatedParts });
+      setSearch(partNum);
     } else {
-      const newPart: LegoPart = {
-        partNum: cleanRef,
-        name: refName.trim() || `Pièce ${cleanRef}`,
-        colorId: Math.floor(Math.random() * 100000) + 1000,
-        colorName: refColor.trim() || "Inconnue",
-        colorRgb: "888888",
-        quantity: refQty,
-        missingQty: refQty,
-        imgUrl: "",
-      };
-      onUpdateSet({ ...set, parts: [newPart, ...set.parts] });
+      const newPart = partFromLookup(
+        info,
+        { partNum, name: refName.trim(), colorName },
+        refQty
+      );
+      onUpdateSet({ ...current, parts: [newPart, ...current.parts] });
+    }
+
+    if (info && !info.found) {
+      setRefInfo(`Référence « ${cleanRef} » inconnue du catalogue LEGO : ajoutée telle quelle.`);
+    } else if (info?.color && refColor.trim() && info.color.name.toLowerCase() !== refColor.trim().toLowerCase()) {
+      setRefInfo(`Couleur interprétée comme « ${info.color.name} ».`);
     }
 
     setRefNum("");
     setRefName("");
     setRefQty(1);
+    setRefLoading(false);
   }
 
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -163,32 +273,36 @@ export default function SetDetailModal({
     }
   }
 
-  function applyAiResultAsMissing() {
+  async function applyAiResultAsMissing() {
     if (!aiResult) return;
-    const matchIdx = set.parts.findIndex(
+    const current = setRef.current;
+    const matchIdx = current.parts.findIndex(
       (p) => p.partNum.toLowerCase() === aiResult.partNum.toLowerCase()
     );
     if (matchIdx >= 0) {
-      const updated = [...set.parts];
+      const updated = [...current.parts];
       const p = updated[matchIdx];
       updated[matchIdx] = {
         ...p,
         missingQty: Math.min(p.quantity, p.missingQty + 1),
       };
-      onUpdateSet({ ...set, parts: updated });
+      onUpdateSet({ ...current, parts: updated });
       setSearch(aiResult.partNum);
     } else {
-      const newPart: LegoPart = {
-        partNum: aiResult.partNum || "INCONNUE",
-        name: aiResult.name || "Pièce identifiée par IA",
-        colorId: Math.floor(Math.random() * 100000) + 1000,
-        colorName: aiResult.colorName || "Inconnue",
-        colorRgb: "888888",
-        quantity: 1,
-        missingQty: 1,
-        imgUrl: "",
-      };
-      onUpdateSet({ ...set, parts: [newPart, ...set.parts] });
+      const info = aiResult.partNum
+        ? await lookupPart(aiResult.partNum, aiResult.colorName || "")
+        : null;
+      const newPart = partFromLookup(
+        info,
+        {
+          partNum: aiResult.partNum || "INCONNUE",
+          name: aiResult.name || "Pièce identifiée par IA",
+          colorName: aiResult.colorName || "Inconnue",
+        },
+        1
+      );
+      const latest = setRef.current;
+      onUpdateSet({ ...latest, parts: [newPart, ...latest.parts] });
     }
     setAiResult(null);
   }
@@ -199,17 +313,12 @@ export default function SetDetailModal({
         {/* Header */}
         <div className="p-4 sm:p-5 border-b border-zinc-800 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            {set.imgUrl ? (
-              <img
-                src={set.imgUrl}
-                alt={set.name}
-                className="w-14 h-14 rounded-xl object-contain bg-white p-1 shrink-0"
-              />
-            ) : (
-              <div className="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center text-zinc-500 text-xs shrink-0">
-                LEGO
-              </div>
-            )}
+            <LegoImage
+              sources={setImageSources(set)}
+              alt={set.name}
+              className="w-14 h-14 rounded-xl object-contain bg-white p-1 shrink-0"
+              placeholderClassName="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center text-zinc-500 text-xs shrink-0"
+            />
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs font-mono px-2 py-0.5 rounded bg-amber-400/15 text-amber-300 border border-amber-400/30">
@@ -270,6 +379,7 @@ export default function SetDetailModal({
               value={refColor}
               onChange={(e) => setRefColor(e.target.value)}
               placeholder="Couleur"
+              list="lego-colors"
               className="w-24 px-2.5 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-400 focus:outline-none"
             />
             <input
@@ -280,12 +390,22 @@ export default function SetDetailModal({
               onChange={(e) => setRefQty(Math.max(1, Number(e.target.value)))}
               className="w-14 px-2 py-1.5 text-xs rounded-lg bg-zinc-950 border border-zinc-800 focus:border-amber-400 focus:outline-none"
             />
+            <datalist id="lego-colors">
+              {colorList.map((c) => (
+                <option key={c.id} value={c.name} />
+              ))}
+            </datalist>
             <button
               type="submit"
-              className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-zinc-950 text-xs font-semibold cursor-pointer ml-auto"
+              disabled={refLoading}
+              className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 disabled:opacity-50 text-zinc-950 text-xs font-semibold cursor-pointer ml-auto flex items-center gap-1"
             >
+              {refLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               + Manquante
             </button>
+            {refInfo && (
+              <p className="w-full text-[11px] text-zinc-400">{refInfo}</p>
+            )}
           </form>
 
           {/* Déclarer par Photo IA */}
@@ -417,17 +537,13 @@ export default function SetDetailModal({
                       )}
                     </button>
 
-                    {part.imgUrl ? (
-                      <img
-                        src={part.imgUrl}
-                        alt={part.name}
-                        className="w-12 h-12 rounded-lg object-contain bg-white p-1 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-12 h-12 rounded-lg bg-zinc-800 flex items-center justify-center text-[10px] text-zinc-400 font-mono shrink-0">
-                        {part.partNum}
-                      </div>
-                    )}
+                    <LegoImage
+                      sources={partImageSources(part)}
+                      alt={part.name}
+                      className="w-12 h-12 rounded-lg object-contain bg-white p-1 shrink-0"
+                      placeholderClassName="w-12 h-12 rounded-lg bg-zinc-800 flex items-center justify-center text-[10px] text-zinc-400 font-mono shrink-0"
+                      placeholder={part.partNum}
+                    />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">

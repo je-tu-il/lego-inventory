@@ -17,9 +17,10 @@ import {
   Minus,
   MonitorSmartphone,
 } from "lucide-react";
-import { LegoSet, MissingPartEntry, SetSearchResult } from "@/types/lego";
+import { LegoPart, LegoSet, MissingPartEntry, SetSearchResult } from "@/types/lego";
 import SetDetailModal from "@/components/SetDetailModal";
 import FloorScanner from "@/components/FloorScanner";
+import LegoImage, { partImageSources, setImageSources } from "@/components/LegoImage";
 
 const STORAGE_KEY = "brickvault_sets_v1";
 
@@ -37,6 +38,8 @@ export default function LegoApp() {
   const [searching, setSearching] = useState(false);
   const [addingSetNum, setAddingSetNum] = useState<string | null>(null);
   const [searchMode, setSearchMode] = useState<string>("catalog");
+  const [addError, setAddError] = useState<string | null>(null);
+  const repairedRef = useRef(false);
 
   // Modal détail set
   const [activeSetNum, setActiveSetNum] = useState<string | null>(null);
@@ -67,6 +70,62 @@ export default function LegoApp() {
       // ignore
     }
   }, [sets, hydrated]);
+
+  // Répare les sets déjà enregistrés sans image / sans pièces (anciennes versions)
+  useEffect(() => {
+    if (!hydrated || repairedRef.current) return;
+    repairedRef.current = true;
+    const toRepair = sets.filter(
+      (s) => /^\d[\w.]*(-\d+)?$/.test(s.setNum) && (s.parts.length === 0 || !s.imgUrl)
+    );
+    (async () => {
+      for (const old of toRepair) {
+        try {
+          const data = await fetchSetData(old.setNum);
+          if (!data.set) continue;
+          const info = data.set;
+          setSets((prev) =>
+            prev.map((s) => {
+              if (s.setNum !== old.setNum) return s;
+              // On garde les pièces déjà déclarées manquantes
+              const merged = data.parts.map((p) => {
+                const prevPart = s.parts.find(
+                  (x) =>
+                    x.partNum.toLowerCase() === p.partNum.toLowerCase() &&
+                    (x.colorId === p.colorId ||
+                      x.colorName.toLowerCase() === p.colorName.toLowerCase())
+                );
+                return prevPart ? { ...p, missingQty: Math.min(p.quantity, prevPart.missingQty) } : p;
+              });
+              const extras = s.parts.filter(
+                (x) =>
+                  !merged.some(
+                    (p) =>
+                      p.partNum.toLowerCase() === x.partNum.toLowerCase() &&
+                      (p.colorId === x.colorId ||
+                        p.colorName.toLowerCase() === x.colorName.toLowerCase())
+                  )
+              );
+              return {
+                ...s,
+                setNum: s.parts.length === 0 ? info.setNum : s.setNum,
+                name: s.source === "custom" ? info.name : s.name,
+                year: info.year || s.year,
+                numParts: info.numParts || s.numParts,
+                imgUrl: info.imgUrl || s.imgUrl,
+                manualUrl: info.manualUrl || s.manualUrl,
+                source: s.source === "custom" ? "rebrickable" : s.source,
+                parts: s.parts.length === 0 || s.source === "custom" ? [...extras, ...merged] : s.parts,
+              };
+            })
+          );
+        } catch {
+          // ignore : on réessaiera au prochain chargement
+        }
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated]);
 
   // Suivi en direct du nombre d'appareils sur le site
   useEffect(() => {
@@ -172,32 +231,66 @@ export default function LegoApp() {
     [sets, activeSetNum]
   );
 
+  async function fetchSetData(setNum: string): Promise<{
+    set: SetSearchResult | null;
+    parts: LegoPart[];
+    message?: string;
+  }> {
+    const res = await fetch(`/api/lego/sets/${encodeURIComponent(setNum)}/parts`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    return { set: data.set || null, parts: data.parts || [], message: data.message };
+  }
+
   async function handleAddSet(item: SetSearchResult) {
     if (sets.some((s) => s.setNum === item.setNum)) {
       setActiveSetNum(item.setNum);
       return;
     }
+    setAddError(null);
     setAddingSetNum(item.setNum);
     try {
-      const res = await fetch(
-        `/api/lego/sets/${encodeURIComponent(item.setNum)}/parts`
-      );
-      const data = await res.json();
+      const data = await fetchSetData(item.setNum);
+      const info = data.set || item;
       const newSet: LegoSet = {
         ...item,
-        parts: data.parts || [],
+        imgUrl: info.imgUrl || item.imgUrl,
+        numParts: info.numParts || item.numParts,
+        parts: data.parts,
         addedAt: new Date().toISOString(),
       };
-      setSets((prev) => [newSet, ...prev]);
+      if (data.parts.length === 0 && data.message) setAddError(data.message);
+      setSets((prev) => [newSet, ...prev.filter((s) => s.setNum !== newSet.setNum)]);
       setActiveSetNum(newSet.setNum);
+    } catch {
+      setAddError("Impossible de charger ce set. Vérifiez votre connexion et réessayez.");
     } finally {
       setAddingSetNum(null);
     }
   }
 
-  function handleAddCustomSet() {
+  async function handleAddCustomSet() {
     const clean = query.trim();
     if (!clean) return;
+    setAddError(null);
+
+    // Un numéro de set (ex: 75192 ou 75192-1) → on cherche le vrai set LEGO
+    if (/^[\w.]+(-\d+)?$/.test(clean) && /\d/.test(clean)) {
+      setAddingSetNum("__custom__");
+      try {
+        const data = await fetchSetData(clean);
+        if (data.set) {
+          await handleAddSet(data.set);
+          setQuery("");
+          return;
+        }
+      } catch {
+        // on crée un set libre ci-dessous
+      } finally {
+        setAddingSetNum(null);
+      }
+    }
+
     const setNum = /^\d+/.test(clean) ? clean : `CUSTOM-${Date.now().toString().slice(-4)}`;
     const baseNum = setNum.split("-")[0];
     const newSet: LegoSet = {
@@ -391,8 +484,12 @@ export default function LegoApp() {
                 <span className="text-[11px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-400">
                   Source :{" "}
                   {searchMode === "rebrickable"
-                    ? "Rebrickable Live (20 000+ sets)"
-                    : "Catalogue intégré"}
+                    ? "Rebrickable API (live)"
+                    : searchMode === "dumps"
+                      ? "Catalogue LEGO complet (Rebrickable)"
+                      : searchMode === "suggestions"
+                        ? "Sets populaires — tapez un nom ou un numéro"
+                        : "Catalogue intégré (hors-ligne)"}
                 </span>
               </div>
 
@@ -410,12 +507,22 @@ export default function LegoApp() {
                 {query.trim().length > 0 && (
                   <button
                     onClick={handleAddCustomSet}
-                    className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs sm:text-sm font-medium shrink-0 cursor-pointer"
+                    disabled={addingSetNum !== null}
+                    className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 disabled:opacity-50 text-xs sm:text-sm font-medium shrink-0 cursor-pointer"
                   >
-                    + Créer set libre
+                    {addingSetNum === "__custom__" ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : /\d/.test(query) ? (
+                      "+ Ajouter ce numéro"
+                    ) : (
+                      "+ Créer set libre"
+                    )}
                   </button>
                 )}
               </div>
+              {addError && (
+                <p className="mt-2 text-xs text-red-300">{addError}</p>
+              )}
 
               {/* Propositions */}
               <div className="mt-4">
@@ -426,7 +533,12 @@ export default function LegoApp() {
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {suggestions.slice(0, 6).map((item) => {
+                    {!searching && query.trim().length >= 2 && suggestions.length === 0 && (
+                      <p className="text-xs text-zinc-500 col-span-full">
+                        Aucun set trouvé. Essayez le numéro imprimé sur la boîte (ex: 75192).
+                      </p>
+                    )}
+                    {suggestions.slice(0, 9).map((item) => {
                       const alreadyAdded = sets.some(
                         (s) => s.setNum === item.setNum
                       );
@@ -435,17 +547,12 @@ export default function LegoApp() {
                           key={item.setNum}
                           className="p-2.5 rounded-xl bg-zinc-950/80 border border-zinc-800 hover:border-amber-400/50 transition flex items-center gap-3"
                         >
-                          {item.imgUrl ? (
-                            <img
-                              src={item.imgUrl}
-                              alt={item.name}
-                              className="w-12 h-12 rounded-lg object-contain bg-white p-1 shrink-0"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-lg bg-zinc-800 flex items-center justify-center text-[10px] text-zinc-400 shrink-0">
-                              LEGO
-                            </div>
-                          )}
+                          <LegoImage
+                            sources={setImageSources(item)}
+                            alt={item.name}
+                            className="w-12 h-12 rounded-lg object-contain bg-white p-1 shrink-0"
+                            placeholderClassName="w-12 h-12 rounded-lg bg-zinc-800 flex items-center justify-center text-[10px] text-zinc-400 shrink-0"
+                          />
                           <div className="min-w-0 flex-1">
                             <p className="text-xs font-mono text-amber-300">
                               {item.setNum} • {item.year}
@@ -509,15 +616,12 @@ export default function LegoApp() {
                           onClick={() => setActiveSetNum(s.setNum)}
                           className="h-40 bg-white flex items-center justify-center p-4 cursor-pointer relative"
                         >
-                          {s.imgUrl ? (
-                            <img
-                              src={s.imgUrl}
-                              alt={s.name}
-                              className="max-h-full max-w-full object-contain"
-                            />
-                          ) : (
-                            <Blocks className="w-12 h-12 text-zinc-300" />
-                          )}
+                          <LegoImage
+                            sources={setImageSources(s)}
+                            alt={s.name}
+                            className="max-h-full max-w-full object-contain"
+                            placeholder={<Blocks className="w-12 h-12 text-zinc-300" />}
+                          />
                           <span className="absolute top-2.5 left-2.5 text-xs font-mono font-bold px-2 py-0.5 rounded-lg bg-zinc-950/85 text-amber-300">
                             {s.setNum}
                           </span>
@@ -612,17 +716,13 @@ export default function LegoApp() {
                     key={item.key}
                     className="p-3.5 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center gap-3.5"
                   >
-                    {item.imgUrl ? (
-                      <img
-                        src={item.imgUrl}
-                        alt={item.name}
-                        className="w-14 h-14 rounded-xl object-contain bg-white p-1 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center text-xs font-mono text-zinc-400 shrink-0">
-                        {item.partNum}
-                      </div>
-                    )}
+                    <LegoImage
+                      sources={partImageSources(item)}
+                      alt={item.name}
+                      className="w-14 h-14 rounded-xl object-contain bg-white p-1 shrink-0"
+                      placeholderClassName="w-14 h-14 rounded-xl bg-zinc-800 flex items-center justify-center text-xs font-mono text-zinc-400 shrink-0"
+                      placeholder={item.partNum}
+                    />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">

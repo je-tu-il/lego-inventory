@@ -1,16 +1,24 @@
 import { NextResponse } from "next/server";
 import { FALLBACK_SETS, getLegoManualUrl } from "@/lib/fallback-catalog";
+import { searchSetsFromDumps } from "@/lib/rebrickable-dumps";
 import { SetSearchResult } from "@/types/lego";
+
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
+function catalogResults(q: string) {
+  return FALLBACK_SETS.filter(
+    (s) =>
+      !q || s.setNum.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
+  ).map(({ parts: _p, ...rest }) => rest);
+}
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const query = (searchParams.get("q") || "").trim();
 
   if (!query || query.length < 2) {
-    return NextResponse.json({
-      results: FALLBACK_SETS.map(({ parts: _p, ...rest }) => rest),
-      mode: process.env.REBRICKABLE_API_KEY ? "rebrickable" : "catalog",
-    });
+    return NextResponse.json({ results: catalogResults(""), mode: "suggestions" });
   }
 
   const apiKey = process.env.REBRICKABLE_API_KEY;
@@ -18,10 +26,7 @@ export async function GET(request: Request) {
     try {
       const url = `https://rebrickable.com/api/v3/lego/sets/?search=${encodeURIComponent(query)}&page_size=12&ordering=-year`;
       const res = await fetch(url, {
-        headers: {
-          Authorization: `key ${apiKey}`,
-          Accept: "application/json",
-        },
+        headers: { Authorization: `key ${apiKey}`, Accept: "application/json" },
         next: { revalidate: 3600 },
       });
 
@@ -46,22 +51,25 @@ export async function GET(request: Request) {
           source: "rebrickable",
         }));
 
-        return NextResponse.json({ results, mode: "rebrickable" });
+        if (results.length > 0) {
+          return NextResponse.json({ results, mode: "rebrickable" });
+        }
       }
     } catch (err) {
       console.error("Rebrickable search error:", err);
     }
   }
 
-  // Fallback sur le catalogue local intégré
-  const q = query.toLowerCase();
-  const filtered = FALLBACK_SETS.filter(
-    (s) =>
-      s.setNum.toLowerCase().includes(q) || s.name.toLowerCase().includes(q)
-  ).map(({ parts: _p, ...rest }) => rest);
+  // Sans clé (ou API en panne) : catalogue complet Rebrickable via les exports CSV publics
+  try {
+    const results = await searchSetsFromDumps(query, 12);
+    return NextResponse.json({ results, mode: "dumps" });
+  } catch (err) {
+    console.error("Rebrickable dumps search error:", err);
+  }
 
   return NextResponse.json({
-    results: filtered,
+    results: catalogResults(query.toLowerCase()),
     mode: "catalog",
   });
 }
