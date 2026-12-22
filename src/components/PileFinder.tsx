@@ -30,6 +30,8 @@ interface Match {
   box?: number[];
   /** confirmée par le 2e passage zoomé */
   checked?: boolean;
+  /** vignette zoomée */
+  crop?: string;
 }
 
 interface PileFinderProps {
@@ -40,8 +42,8 @@ interface PileFinderProps {
 
 const MAX_TARGETS = 8;
 const PILE_MAX_DIM = 1536; // assez de détails pour de petites pièces, coût maîtrisé
-const MAX_REFINE = 4; // nombre max de vérifications zoomées par analyse
-const AUTO_MIN_INTERVAL = 6000;
+const MAX_REFINE = 8; // pièces vérifiées de près (toutes dans le même appel)
+const AUTO_MIN_INTERVAL = 9000; // clé gratuite : 15 appels / minute, 2 max par analyse
 const AUTO_MAX_SCANS = 20;
 const COLORS = ["#34d399", "#f472b6", "#60a5fa", "#fbbf24", "#a78bfa", "#f87171", "#22d3ee", "#a3e635"];
 const ZOOM_KEY = "brickvault_zoom_check";
@@ -129,42 +131,39 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
         count(d.usage);
         let found: Match[] = d.matches;
 
-        // 2) Vérification zoomée : boîte précise + élimine les fausses alertes
-        if (zoomCheck && found.length > 0) {
+        // 2) Vérification zoomée, groupée en un seul appel : cadre précis, élimine les fausses alertes
+        found = dedupe(found);
+        if (zoomCheck && found.some((m) => m.box)) {
           setPhase("refine");
           const toCheck = found.filter((m) => m.box).slice(0, MAX_REFINE);
-          const rest = found.filter((m) => !toCheck.includes(m));
-          const checked = await Promise.all(
-            toCheck.map(async (m) => {
-              const rect = zoomRect(m.box!, frame);
-              try {
-                const r = await api<{ matches: Match[]; usage: AiUsage }>("/api/ai/scan-floor", {
-                  method: "POST",
-                  json: {
-                    refine: true,
-                    imageBase64: cropToJpeg(frame, rect, 640),
-                    targets: [targetInfo.find((t) => t.partNum === m.partNum && t.colorId === m.colorId)],
-                  },
-                });
-                count(r.usage);
-                const hit = r.matches[0];
-                if (hit?.box) {
-                  return {
-                    ...m,
-                    box: unzoomBox(hit.box, rect),
-                    confidence: Math.max(hit.confidence, m.confidence),
-                    checked: true,
-                  };
-                }
-                // l'IA ne la revoit pas de près : fausse alerte probable
-                return m.confidence >= 0.8 ? m : null;
-              } catch {
-                return m; // erreur réseau : on garde la 1re détection
+          const rects = toCheck.map((m) => zoomRect(m.box!, frame));
+          try {
+            const r = await api<{ checks: { candidate: number; match: boolean; box?: number[] }[]; usage: AiUsage }>(
+              "/api/ai/scan-floor",
+              {
+                method: "POST",
+                json: {
+                  crops: toCheck.map((m, i) => ({
+                    imageBase64: cropToJpeg(frame, rects[i], 640),
+                    target: targetInfo.find((t) => t.partNum === m.partNum && t.colorId === m.colorId),
+                  })),
+                },
               }
-            })
-          );
-          found = [...checked.filter((m): m is Match => !!m), ...rest];
+            );
+            count(r.usage);
+            found = found.flatMap((m) => {
+              const i = toCheck.indexOf(m);
+              const c = r.checks.find((x) => x.candidate === i);
+              if (i < 0 || !c) return [m];
+              if (!c.match) return []; // vue de près, ce n'est pas elle
+              return [{ ...m, box: c.box ? unzoomBox(c.box, rects[i]) : m.box, checked: true }];
+            });
+          } catch {
+            // vérification impossible (quota, réseau) : on garde la 1re détection, affichée « à confirmer »
+          }
         }
+        // Vignette de ce que l'IA a vu, à comparer d'un coup d'œil avec la pièce cherchée
+        found = found.map((m) => (m.box ? { ...m, crop: cropToJpeg(frame, zoomRect(m.box, frame), 200) } : m));
 
         found = dedupe(found).sort((a, b) => b.confidence - a.confidence);
         setMatches(found);
@@ -178,7 +177,7 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
             ? found.map((m) => (m.box ? createTracker(frame, m.box) : null))
             : [];
           setLiveBoxes(trackers.current.map((t) => (t ? { box: t.box, lost: false } : null)));
-        } else if (!fromLive) {
+        } else {
           trackers.current = [];
           setLiveBoxes([]);
         }
@@ -249,7 +248,7 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
     analyze(videoToCanvas(v), true);
   }
 
-  // Mode auto économe : n'analyse que si la vue a changé ET est stable, max 1 appel / 6 s, arrêt auto
+  // Mode auto économe : n'analyse que si la vue a changé ET est stable, max 1 analyse / 9 s, arrêt auto
   useEffect(() => {
     if (!auto || !live) return;
     setAutoScans(0);
@@ -462,11 +461,12 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
                         <PartTile part={entry.part} />
                       </div>
                     )}
+                    {m.crop && <img src={m.crop} alt="Vu sur la photo" className="w-14 h-14 shrink-0 rounded-lg object-cover" />}
                     <p className="flex-1 text-xs text-zinc-300">
                       {m.locationHint || (m.box ? "Voir le cadre sur l'image" : "Position imprécise")}
                       <span className="text-zinc-500">
                         {" "}
-                        · {Math.round(m.confidence * 100)}%{m.checked ? " · vérifiée de près" : ""}
+                        · {m.checked ? "probable" : "à confirmer"}
                       </span>
                     </p>
                     {entry && (

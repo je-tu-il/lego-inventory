@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { Type, type Part } from "@google/genai";
-import { aiErrorResponse, fetchImagePart, geminiJson, inlineImage } from "@/lib/gemini";
+import { aiErrorResponse, fetchImagePart, geminiJson, inlineImage, withResolution } from "@/lib/gemini";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -34,26 +34,82 @@ Partly hidden pieces count only if clearly identifiable. Never match a similar p
 For each match give: target (reference number), confidence 0-1, box_2d = [ymin, xmin, ymax, xmax] normalised 0-1000, drawn TIGHTLY around that single piece only, and locationHint = a very short position hint in French (e.g. "en haut à gauche, sous la plaque rouge").
 At most 12 matches, only confidence >= 0.45. If nothing matches, return an empty list.`;
 
-const REFINE_PROMPT = `You are an expert at spotting LEGO pieces.
-The reference image above shows ONE piece to find. The second image is a zoomed crop of a pile photo where this piece was probably detected.
-Is that exact piece (same shape AND same colour) visible in the crop? If yes, return one match with target 0, a confidence 0-1 and box_2d = [ymin, xmin, ymax, xmax] normalised 0-1000 relative to the CROP, drawn tightly around the piece, with locationHint "". If the piece is not there or you are unsure, return an empty list.`;
+const VERIFY_PROMPT = `You are an expert at checking LEGO pieces. For each candidate above you get a reference image (white background) and a zoomed crop of a pile photo where that piece was probably seen near the centre.
+For each candidate decide if that EXACT piece is visible in its crop: same shape (length, stud count, profile, clips, holes, printing) AND same colour. A similar piece with another shape, size, shade, or printing is NOT a match: be strict.
+Return one entry per candidate: candidate (number), seen (look ONLY at the crop: outline, proportions and colour of the piece, do not reuse the reference name), difference (the biggest visible difference in shape or colour with the reference beyond rotation and lighting, or "none"), match (true/false) and box_2d = [ymin, xmin, ymax, xmax] normalised 0-1000 relative to its own CROP, drawn tightly around the piece.`;
+
+interface Crop {
+  imageBase64: string;
+  target: Target;
+}
+
+/** 2e passage : toutes les vérifications zoomées en UN seul appel (la clé gratuite est limitée en appels / minute) */
+async function verifyCrops(crops: Crop[]) {
+  const refs = await Promise.all(crops.map((c) => (c.target.imgUrl ? refImage(c.target.imgUrl) : null)));
+  const parts: Part[] = [];
+  crops.forEach((c, i) => {
+    const t = c.target;
+    parts.push({ text: `Candidate ${i}: ${t.name} — colour ${t.colorName} (part ${t.partNum}). Reference:` });
+    if (refs[i]) parts.push(withResolution(refs[i]!, "MEDIUM"));
+    parts.push({ text: `Crop ${i}:` }, withResolution(inlineImage(c.imageBase64), "MEDIUM"));
+  });
+  parts.push({ text: VERIFY_PROMPT });
+  const { data, usage } = await geminiJson<{
+    checks?: Array<{ candidate: number; match: boolean; box_2d?: number[] }>;
+  }>(
+    parts,
+    {
+      type: Type.OBJECT,
+      properties: {
+        checks: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              candidate: { type: Type.INTEGER },
+              // Décrire puis lister les différences AVANT de trancher réduit nettement les fausses alertes
+              seen: { type: Type.STRING },
+              difference: { type: Type.STRING },
+              match: { type: Type.BOOLEAN },
+              box_2d: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+            },
+            required: ["candidate", "seen", "difference", "match", "box_2d"],
+            propertyOrdering: ["candidate", "seen", "difference", "match", "box_2d"],
+          },
+        },
+      },
+      required: ["checks"],
+    },
+    1500
+  );
+  return {
+    checks: (data.checks || []).map((c) => ({ candidate: c.candidate, match: !!c.match, box: validBox(c.box_2d) })),
+    usage,
+  };
+}
 
 /**
- * POST {imageBase64, targets, refine?}
- *  - scan normal : retrouve les pièces cherchées dans une photo de vrac (une boîte par pièce)
- *  - refine      : vérifie une seule pièce sur une image zoomée → boîte précise, élimine les fausses alertes
+ * POST {imageBase64, targets} → retrouve les pièces cherchées dans une photo de vrac (une boîte par pièce)
+ * POST {crops: [{imageBase64, target}]} → vérifie de près : cadre précis, élimine les fausses alertes
  */
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => ({}))) as {
     imageBase64?: string;
     targets?: Target[];
-    refine?: boolean;
+    crops?: Crop[];
   };
+  if (body.crops?.length) {
+    try {
+      return NextResponse.json(await verifyCrops(body.crops.slice(0, 8)));
+    } catch (err) {
+      const e = aiErrorResponse(err);
+      return NextResponse.json(e.body, { status: e.status });
+    }
+  }
   if (!body.imageBase64) {
     return NextResponse.json({ error: "Image manquante." }, { status: 400 });
   }
-  const refine = !!body.refine;
-  const targets = (body.targets || []).slice(0, refine ? 1 : 8);
+  const targets = (body.targets || []).slice(0, 8);
   if (targets.length === 0) {
     return NextResponse.json({ matches: [], error: "Choisissez au moins une pièce à chercher." });
   }
@@ -63,11 +119,11 @@ export async function POST(request: Request) {
     const parts: Part[] = [];
     targets.forEach((t, i) => {
       parts.push({ text: `Reference ${i}: ${t.name} — colour ${t.colorName} (part ${t.partNum})` });
-      if (refs[i]) parts.push(refs[i]!);
+      if (refs[i]) parts.push(withResolution(refs[i]!, "MEDIUM"));
     });
-    parts.push({ text: refine ? "Zoomed crop:" : "Pile photo:" });
-    parts.push(inlineImage(body.imageBase64));
-    parts.push({ text: refine ? REFINE_PROMPT : SCAN_PROMPT });
+    parts.push({ text: "Pile photo:" });
+    parts.push(withResolution(inlineImage(body.imageBase64), "HIGH"));
+    parts.push({ text: SCAN_PROMPT });
 
     const { data, usage } = await geminiJson<{
       matches?: Array<{ target: number; confidence: number; locationHint?: string; box_2d?: number[] }>;
@@ -93,12 +149,11 @@ export async function POST(request: Request) {
         },
         required: ["matches"],
       },
-      refine ? 200 : 900
+      1200
     );
 
-    const minConf = refine ? 0.5 : 0.45;
     const matches = (data.matches || [])
-      .filter((m) => targets[m.target] && m.confidence >= minConf)
+      .filter((m) => targets[m.target] && m.confidence >= 0.45)
       .map((m) => ({
         ...targets[m.target],
         target: m.target,
@@ -107,7 +162,7 @@ export async function POST(request: Request) {
         box: validBox(m.box_2d),
       }))
       .sort((a, b) => b.confidence - a.confidence)
-      .slice(0, refine ? 1 : 12);
+      .slice(0, 12);
 
     return NextResponse.json({ matches, usage });
   } catch (err) {

@@ -9,7 +9,7 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 - **Numéros des magazines / notices** : tapez le n° à 7 chiffres (ex: `6170278`) dans la recherche d'un set. C'est le **numéro d'élément LEGO** (forme + couleur), différent de la **référence de forme** (ex: `28910`) utilisée par les catalogues — les deux marchent.
 - **Photo IA d'une pièce** (bouton violet dans un set) : l'IA choisit parmi les pièces du set et propose 3 images → touchez la bonne.
 - **Chercher dans un tas** : choisissez les pièces manquantes, prenez le tas en photo (ou filmez en https) → l'IA encadre les pièces trouvées. L'IA reçoit l'image de référence de chaque pièce cherchée.
-- **IA économe** : Gemini Flash sans « réflexion », photos réduites (768 px pour une pièce, 1536 px pour un tas), réponse JSON minimale ; mode vidéo auto = 1 analyse max / 6 s, seulement si la vue a changé, arrêt auto après 20 analyses ou dès qu'une pièce est trouvée. Le nombre de tokens consommés est affiché.
+- **IA économe** : Gemini Flash-Lite, réflexion au minimum, photos réduites (768 px pour une pièce, 1536 px pour un tas), réponse JSON minimale ; mode vidéo auto = 1 analyse max / 9 s, seulement si la vue a changé, arrêt auto après 20 analyses ou dès qu'une pièce est trouvée. Le nombre de tokens consommés est affiché.
 
 ## Lancer à la maison (Wi-Fi)
 

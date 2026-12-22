@@ -1,12 +1,12 @@
-import { GoogleGenAI, type Part, type Schema } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, type GenerateContentParameters, type Part, type PartMediaResolutionLevel, type Schema } from "@google/genai";
 
 /**
  * Appel Gemini optimisé coût / vitesse :
- *  - modèle Flash (configurable via GEMINI_MODEL)
- *  - "réflexion" désactivée (thinkingBudget: 0) : ~2-3x plus rapide, pas de tokens de réflexion facturés
+ *  - modèle Flash-Lite (configurable via GEMINI_MODEL)
+ *  - "réflexion" au minimum : plus rapide, presque pas de tokens de réflexion
  *  - réponse JSON forcée par schéma (pas de texte inutile)
  */
-export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+export const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
 export class MissingKeyError extends Error {}
 
@@ -26,7 +26,7 @@ export async function geminiJson<T>(
   if (!apiKey) throw new MissingKeyError("GEMINI_API_KEY manquante");
   const ai = new GoogleGenAI({ apiKey });
   const t0 = Date.now();
-  const response = await ai.models.generateContent({
+  const request: GenerateContentParameters = {
     model: GEMINI_MODEL,
     contents: [{ role: "user", parts }],
     config: {
@@ -34,8 +34,17 @@ export async function geminiJson<T>(
       responseSchema: schema,
       maxOutputTokens,
       temperature: 0.1,
-      ...(GEMINI_MODEL.includes("2.5") ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+      thinkingConfig: GEMINI_MODEL.includes("2.5")
+        ? { thinkingBudget: 0 }
+        : { thinkingLevel: ThinkingLevel.MINIMAL },
+      abortSignal: AbortSignal.timeout(30_000),
     },
+  };
+  const response = await ai.models.generateContent(request).catch(async (err) => {
+    // Google surchargé (fréquent, très court) : une seule nouvelle tentative
+    if (!/UNAVAILABLE|high demand/i.test(String(err?.message))) throw err;
+    await new Promise((r) => setTimeout(r, 1200));
+    return ai.models.generateContent(request);
   });
   const usage: GeminiUsage = {
     inputTokens: response.usageMetadata?.promptTokenCount || 0,
@@ -57,6 +66,12 @@ export function inlineImage(dataUrlOrBase64: string, mimeType = "image/jpeg"): P
       data: dataUrlOrBase64.replace(/^data:image\/[\w+.-]+;base64,/, ""),
     },
   };
+}
+
+/** Finesse de lecture d'une image (gemini 3+) : MEDIUM = ~2x moins de tokens que HIGH */
+export function withResolution(part: Part, level: "LOW" | "MEDIUM" | "HIGH"): Part {
+  if (GEMINI_MODEL.includes("2.5")) return part;
+  return { ...part, mediaResolution: { level: `MEDIA_RESOLUTION_${level}` as PartMediaResolutionLevel } };
 }
 
 /** Télécharge une image de référence (pièce LEGO) pour la donner à l'IA */
@@ -91,10 +106,19 @@ export function aiErrorResponse(err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   console.error("Gemini error:", msg);
   if (/quota|429|RESOURCE_EXHAUSTED/i.test(msg)) {
-    return { status: 429, body: { error: "Quota IA atteint, réessayez dans une minute.", code: "QUOTA" } };
+    return { status: 429, body: { error: "Limite de la clé gratuite atteinte (15 analyses par minute). Attendez une minute.", code: "QUOTA" } };
   }
   if (/API key not valid|API_KEY_INVALID|401|403/i.test(msg)) {
     return { status: 401, body: { error: "Clé GEMINI_API_KEY invalide.", code: "BAD_KEY" } };
+  }
+  if (/no longer available|NOT_FOUND/i.test(msg)) {
+    return {
+      status: 502,
+      body: { error: `Le modèle IA « ${GEMINI_MODEL} » n'existe plus chez Google : changez GEMINI_MODEL dans .env.local.`, code: "BAD_MODEL" },
+    };
+  }
+  if (/UNAVAILABLE|503|high demand|aborted|timeout/i.test(msg)) {
+    return { status: 503, body: { error: "L'IA de Google est surchargée. Réessayez dans quelques secondes.", code: "BUSY" } };
   }
   return { status: 500, body: { error: "Erreur de l'analyse IA. Réessayez.", code: "AI_ERROR" } };
 }
