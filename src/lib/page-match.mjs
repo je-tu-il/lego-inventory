@@ -298,6 +298,8 @@ function overlay(photo, page, H) {
 }
 
 const VERIFY_W = 420;
+/** Laisse le serveur répondre aux autres téléphones pendant le calcul */
+const breathe = () => new Promise((r) => setTimeout(r, 0));
 
 /**
  * @param {Gray} photo
@@ -306,19 +308,28 @@ const VERIFY_W = 420;
  */
 export async function findPage(photo, pages, loadPage) {
   const q = extractFeatures(photo, PHOTO_WIDTHS.filter((w) => w <= photo.w * 1.05), PHOTO_MAX);
-  // tri rapide avec un échantillon de points, puis tous les points sur les meilleures pages
-  const few = Math.min(q.n, 420);
-  const pick = Array.from({ length: few }, (_, i) => Math.floor((i * q.n) / few));
-  const sample = { n: few, xy: new Float32Array(few * 2), d: new Int32Array(few * 8) };
-  pick.forEach((k, i) => sample.d.set(q.d.subarray(k * 8, k * 8 + 8), i * 8));
-  const rough = pages
-    .map((p, i) => ({ i, s: matches(sample, p).reduce((a, m) => a + (58 - m.d) / 58, 0) / Math.sqrt(40 + p.n) }))
-    .sort((a, b) => b.s - a.s)
-    .slice(0, 24);
+  // Entonnoir : peu de points sur toutes les pages, plus de points sur les meilleures, puis tous.
+  let rough = pages.map((_, i) => ({ i, s: 0 }));
+  for (const [points, keep] of [[130, 110], [420, 24]]) {
+    if (points < 200 && rough.length <= keep) continue;
+    const few = Math.min(q.n, points);
+    const sample = { n: few, xy: new Float32Array(0), d: new Int32Array(few * 8) };
+    for (let i = 0; i < few; i++) {
+      const k = Math.floor((i * q.n) / few);
+      sample.d.set(q.d.subarray(k * 8, k * 8 + 8), i * 8);
+    }
+    for (let i = 0; i < rough.length; i++) {
+      const p = pages[rough[i].i];
+      rough[i].s = matches(sample, p).reduce((a, m) => a + (58 - m.d) / 58, 0) / Math.sqrt(40 + p.n);
+      if (i % 25 === 24) await breathe();
+    }
+    rough = rough.sort((a, b) => b.s - a.s).slice(0, keep);
+  }
   const hits = [];
   for (const r of rough) {
     const al = align(q, pages[r.i], matches(q, pages[r.i]));
     if (al) hits.push({ i: r.i, ...al });
+    await breathe();
   }
   hits.sort((a, b) => b.inliers - a.inliers);
   const small = resizeGray(photo, Math.min(photo.w, 1280));
