@@ -7,9 +7,11 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 - **Pensé pour le téléphone** : grilles d'images, une pièce = une image. Touchez une pièce pour la marquer manquante (−1 avec le petit bouton). Le texte n'apparaît que si la pièce n'a pas d'image (ou via le bouton ⓘ).
 - **Catalogue LEGO complet sans clé API** (exports CSV publics Rebrickable, 25 000+ sets, minifigs incluses).
 - **Numéros des magazines / notices** : tapez le n° à 7 chiffres (ex: `6170278`) dans la recherche d'un set. C'est le **numéro d'élément LEGO** (forme + couleur), différent de la **référence de forme** (ex: `28910`) utilisée par les catalogues — les deux marchent.
-- **Photo IA d'une pièce** (bouton violet dans un set) : l'IA choisit parmi les pièces du set et propose 3 images → touchez la bonne.
+- **Livret officiel cliquable, sans IA** : bouton « Ouvrir le livret » dans un set. À la première ouverture, le serveur télécharge la notice PDF sur lego.com et repère les pièces de chaque page ; ensuite, touchez une pièce (sur la page ou en dessous) pour la marquer manquante.
+- **Photo du livret papier, sans IA** : bouton violet → photo de la page entière → l'app ouvre la même page, prête à toucher.
+- **Photo d'une pièce seule, IA en dernier recours** : la couleur élimine d'abord les pièces impossibles du set, puis l'IA compare la photo à une seule planche d'images (environ 1 700 tokens).
 - **Chercher dans un tas** : choisissez les pièces manquantes, prenez le tas en photo (ou filmez en https) → l'IA encadre les pièces trouvées. L'IA reçoit l'image de référence de chaque pièce cherchée.
-- **IA économe** : Gemini Flash-Lite, réflexion au minimum, photos réduites (768 px pour une pièce, 1536 px pour un tas), réponse JSON minimale ; mode vidéo auto = 1 analyse max / 9 s, seulement si la vue a changé, arrêt auto après 20 analyses ou dès qu'une pièce est trouvée. Le nombre de tokens consommés est affiché.
+- **IA économe** : Gemini Flash-Lite, réflexion au minimum, photos réduites (640 px pour une pièce, 1536 px pour un tas), réponse JSON minimale ; mode vidéo auto = 1 analyse max / 9 s, seulement si la vue a changé, arrêt auto après 20 analyses ou dès qu'une pièce est trouvée. Le nombre de tokens consommés est affiché.
 
 ## Lancer à la maison (Wi-Fi)
 
@@ -23,6 +25,14 @@ npm run lan
 - IA : mettez votre clé dans `.env.local` (`GEMINI_API_KEY=...`, gratuite sur https://aistudio.google.com/apikey) puis relancez.
 
 > Les données (`data/`) ne sont pas versionnées. Sur Vercel, le stockage fichier n'est pas persistant : l'usage prévu est le serveur local.
+
+## Comment le livret est analysé (`scripts/manual-worker.mjs`)
+
+1. Le PDF contient du vrai texte. Dans l'inventaire de fin de notice, chaque dessin est suivi de « 2x » et de son numéro d'élément.
+2. Dans les étapes, il n'y a que « 2x » : le dessin au-dessus est comparé à ceux de l'inventaire (forme, couleur, taille), sans jamais dépasser la quantité de l'inventaire. Un dessin qui reste ambigu propose un choix.
+3. Pour une photo (`src/lib/page-match.mjs`) : des repères visuels de la photo sont comparés à ceux de chaque page, puis la photo est redressée et superposée aux pages candidates ; la page n'est ouverte que si une seule colle vraiment.
+
+Le résultat est gardé dans `data/manuals/<set>/` (environ 7 Mo pour 68 pages, 100 Mo pour 800 pages) ; les PDF sont supprimés après l'analyse. Lecture des PDF : [MuPDF](https://mupdf.com) (licence AGPL).
 
 ## Déploiement GitHub (privé) + Vercel
 

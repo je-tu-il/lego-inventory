@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, BookOpen, Camera, CheckCircle2, Info, Loader2, Plus, Search, Trash2, Undo2, X } from "lucide-react";
 import type { LegoPart } from "@/types/lego";
+import ManualViewer from "@/components/ManualViewer";
 import PartTile from "@/components/PartTile";
 import { api, fileToJpeg, formatUsage, partMatches, setStatus, type AiUsage, type FullSet } from "@/lib/client";
 
@@ -38,6 +39,10 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiUsage, setAiUsage] = useState<AiUsage | null>(null);
+
+  // Livret officiel (et photo du livret papier à y retrouver)
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualPhoto, setManualPhoto] = useState<File | null>(null);
 
   const pendingRef = useRef(0);
 
@@ -117,17 +122,23 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
     }
   }
 
-  async function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
+  function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (fileRef.current) fileRef.current.value = "";
     if (!file) return;
+    if (set?.source === "custom") return void identify(file);
+    // D'abord sans IA : c'est le plus souvent une page du livret
+    setManualPhoto(file);
+    setManualOpen(true);
+  }
+
+  async function identify(file: File) {
     setAiBusy(true);
     setAiError(null);
     setCandidates(null);
     setAiUsage(null);
     try {
-      // 768 px suffit pour reconnaître une pièce : ~4x moins de tokens qu'une photo brute
-      const img = await fileToJpeg(file, 768, 0.8);
+      const img = await fileToJpeg(file, 640, 0.82);
       setAiPhoto(img);
       const d = await api<{ candidates: Candidate[]; usage: AiUsage }>("/api/ai/identify-part", {
         method: "POST",
@@ -233,11 +244,6 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
               {totalMissing > 0 && <span className="text-red-400 font-semibold"> · {totalMissing} manquante{totalMissing > 1 ? "s" : ""}</span>}
             </p>
           </div>
-          {set?.manualUrl && (
-            <a href={set.manualUrl} target="_blank" rel="noopener noreferrer" aria-label="Notice" className="p-2 rounded-xl text-sky-300">
-              <BookOpen className="w-5 h-5" />
-            </a>
-          )}
           <button onClick={handleDelete} aria-label="Supprimer le set" className="p-2 rounded-xl text-zinc-500 cursor-pointer">
             <Trash2 className="w-5 h-5" />
           </button>
@@ -263,12 +269,24 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
           <button
             onClick={() => fileRef.current?.click()}
             disabled={aiBusy}
-            aria-label="Identifier une pièce en photo"
+            aria-label="Photo du livret ou d'une pièce"
             className="shrink-0 h-11 w-11 rounded-xl bg-purple-600 text-white flex items-center justify-center cursor-pointer disabled:opacity-60"
           >
             {aiBusy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Camera className="w-5 h-5" />}
           </button>
         </div>
+
+        {set && set.source !== "custom" && (
+          <button
+            onClick={() => {
+              setManualPhoto(null);
+              setManualOpen(true);
+            }}
+            className="mt-2 w-full py-2.5 rounded-xl bg-amber-400 text-zinc-950 text-sm font-bold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <BookOpen className="w-4 h-4" /> Ouvrir le livret
+          </button>
+        )}
 
         <div className="mt-2 flex items-center gap-2 text-xs">
           <button
@@ -359,8 +377,22 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
         </footer>
       )}
 
+      {manualOpen && set && (
+        <ManualViewer
+          set={set}
+          photo={manualPhoto}
+          onMissing={changeMissing}
+          onAddElement={(el) => addByRef(el)}
+          onIdentify={(f) => {
+            setManualOpen(false);
+            identify(f);
+          }}
+          onClose={() => setManualOpen(false)}
+        />
+      )}
+
       {notice && (
-        <div className="fixed left-3 right-3 bottom-[max(5rem,env(safe-area-inset-bottom))] z-50 px-4 py-3 rounded-xl bg-zinc-800 text-sm text-zinc-100 shadow-lg border border-zinc-700">
+        <div className="fixed left-3 right-3 bottom-[max(5rem,env(safe-area-inset-bottom))] z-[60] px-4 py-3 rounded-xl bg-zinc-800 text-sm text-zinc-100 shadow-lg border border-zinc-700">
           {notice}
         </div>
       )}

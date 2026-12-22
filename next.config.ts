@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  distDir: process.env.BV_DIST_DIR || ".next",
+  // modules natifs / wasm : chargés tels quels, pas empaquetés
+  serverExternalPackages: ["sharp", "mupdf"],
   images: {
     unoptimized: true,
   },

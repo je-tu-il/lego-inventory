@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { Type } from "@google/genai";
-import { aiErrorResponse, geminiJson, inlineImage } from "@/lib/gemini";
+import { Type, type Schema } from "@google/genai";
+import { aiErrorResponse, geminiJson, inlineImage, withResolution } from "@/lib/gemini";
+import { contactSheet, palette, shortlist } from "@/lib/part-shortlist";
 import { lookupPartFromDumps } from "@/lib/rebrickable-dumps";
 import { readStore } from "@/lib/store";
 import type { LegoPart } from "@/types/lego";
@@ -13,71 +14,79 @@ interface AiAnswer {
   guess?: { partNum: string; name: string; colorName: string; confidence: number };
 }
 
+const CANDIDATES: Schema = {
+  type: Type.ARRAY,
+  items: {
+    type: Type.OBJECT,
+    properties: { index: { type: Type.INTEGER }, confidence: { type: Type.NUMBER } },
+    required: ["index", "confidence"],
+  },
+};
+
+const COLS = 8;
+const MAX = 48;
+
 /**
  * POST {imageBase64, setId?}
- * Avec un set : l'IA choisit parmi les pièces du set (très fiable, réponse = index).
- * Sans set   : l'IA devine la référence, puis on retrouve l'image dans le catalogue.
+ * Avec un set : tri local d'abord. La couleur de la pièce élimine la plupart des pièces du set (gratuit),
+ *   puis l'IA compare la photo à UNE planche d'images des pièces restantes et répond par des numéros.
+ * Sans set (ou set sans pièces) : l'IA devine la référence, puis on la retrouve dans le catalogue.
  */
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => ({}))) as {
-    imageBase64?: string;
-    setId?: string;
-  };
+  const body = (await request.json().catch(() => ({}))) as { imageBase64?: string; setId?: string };
   if (!body.imageBase64) {
     return NextResponse.json({ error: "Image manquante." }, { status: 400 });
   }
-
-  let setParts: LegoPart[] = [];
-  if (body.setId) {
-    const data = await readStore();
-    setParts = data.sets.find((s) => s.id === body.setId)?.parts || [];
-  }
+  const photo = Buffer.from(body.imageBase64.replace(/^data:[^,]+,/, ""), "base64");
 
   try {
-    const list = setParts
-      .slice(0, 1200)
-      .map((p, i) => `${i}|${p.partNum}|${p.name}|${p.colorName}`)
-      .join("\n");
+    let setParts: LegoPart[] = [];
+    if (body.setId) {
+      const all = (await readStore()).sets.find((s) => s.id === body.setId)?.parts || [];
+      setParts = await shortlist(all, await palette(photo), MAX);
+    }
+    const image = withResolution(inlineImage(body.imageBase64), "MEDIUM");
 
-    const prompt = setParts.length
-      ? `Photo d'UNE pièce LEGO. Voici l'inventaire du set (index|ref|nom|couleur) :
-${list}
-
-Donne les 3 index les plus probables (forme ET couleur), du plus probable au moins probable, avec une confiance 0-1.
-Remplis aussi "guess" avec ta propre identification (ref Rebrickable/BrickLink, nom anglais, couleur LEGO) au cas où la pièce ne serait pas dans la liste.`
-      : `Photo d'UNE pièce LEGO. Identifie-la : référence Rebrickable/BrickLink (ex: 3023, 28910), nom anglais, couleur LEGO officielle (ex: Light Bluish Gray), confiance 0-1. Mets candidates à [].`;
-
-    const { data, usage } = await geminiJson<AiAnswer>(
-      [inlineImage(body.imageBase64), { text: prompt }],
-      {
-        type: Type.OBJECT,
-        properties: {
-          candidates: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                index: { type: Type.INTEGER },
-                confidence: { type: Type.NUMBER },
-              },
-              required: ["index", "confidence"],
+    const { data, usage } = setParts.length
+      ? await geminiJson<AiAnswer>(
+          [
+            image,
+            withResolution(
+              inlineImage((await contactSheet(setParts, COLS, 128)).toString("base64")),
+              "HIGH"
+            ),
+            {
+              text: `Image 1 : une pièce LEGO. Image 2 : planche de pièces numérotées de 0 à ${setParts.length - 1}. Quels numéros sont la même pièce (même forme, même nombre de tenons, même couleur ; l'angle peut différer) ? Les 3 plus probables, le meilleur d'abord, confiance 0-1.`,
             },
-          },
-          guess: {
+          ],
+          { type: Type.OBJECT, properties: { candidates: CANDIDATES }, required: ["candidates"] },
+          120
+        )
+      : await geminiJson<AiAnswer>(
+          [
+            image,
+            {
+              text: "Photo d'UNE pièce LEGO. Identifie-la : référence Rebrickable/BrickLink (ex: 3023), nom anglais, couleur LEGO officielle (ex: Light Bluish Gray), confiance 0-1.",
+            },
+          ],
+          {
             type: Type.OBJECT,
             properties: {
-              partNum: { type: Type.STRING },
-              name: { type: Type.STRING },
-              colorName: { type: Type.STRING },
-              confidence: { type: Type.NUMBER },
+              guess: {
+                type: Type.OBJECT,
+                properties: {
+                  partNum: { type: Type.STRING },
+                  name: { type: Type.STRING },
+                  colorName: { type: Type.STRING },
+                  confidence: { type: Type.NUMBER },
+                },
+                required: ["partNum", "name", "colorName", "confidence"],
+              },
             },
-            required: ["partNum", "name", "colorName", "confidence"],
+            required: ["guess"],
           },
-        },
-        required: ["candidates", "guess"],
-      },
-      300
-    );
+          120
+        );
 
     const seen = new Set<string>();
     const candidates: Array<LegoPart & { confidence: number; inSet: boolean }> = [];
@@ -90,8 +99,8 @@ Remplis aussi "guess" avec ta propre identification (ref Rebrickable/BrickLink, 
       candidates.push({ ...p, confidence: c.confidence, inSet: true });
     }
 
-    // Identification libre (hors set ou en complément)
-    if (data.guess?.partNum && (candidates.length === 0 || (candidates[0]?.confidence ?? 0) < 0.5)) {
+    // Identification libre (hors set)
+    if (data.guess?.partNum) {
       try {
         const info = await lookupPartFromDumps(data.guess.partNum, data.guess.colorName);
         const key = `${info.partNum}_${info.color?.id}`;
