@@ -7,7 +7,7 @@ Application web privée (Next.js + Tailwind + Gemini Vision) pour gérer vos set
 - **Pensé pour le téléphone** : grilles d'images, une pièce = une image. Touchez une pièce pour la marquer manquante (−1 avec le petit bouton). Le texte n'apparaît que si la pièce n'a pas d'image (ou via le bouton ⓘ).
 - **Catalogue LEGO complet sans clé API** (exports CSV publics Rebrickable, 25 000+ sets, minifigs incluses).
 - **Numéros des magazines / notices** : tapez le n° à 7 chiffres (ex: `6170278`) dans la recherche d'un set. C'est le **numéro d'élément LEGO** (forme + couleur), différent de la **référence de forme** (ex: `28910`) utilisée par les catalogues — les deux marchent.
-- **Livret officiel cliquable, sans IA** : bouton « Ouvrir le livret » dans un set. À la première ouverture, le serveur télécharge la notice PDF sur lego.com et repère les pièces de chaque page ; ensuite, touchez une pièce (sur la page ou en dessous) pour la marquer manquante.
+- **Livret officiel cliquable, sans IA** : bouton « Ouvrir le livret » dans un set. Le livret s'ouvre en quelques secondes et se feuillette pendant que les pièces sont repérées, à partir de la page lue ; ensuite, touchez une pièce (sur la page ou en dessous) pour la marquer manquante.
 - **Photo du livret papier, sans IA** : bouton violet → photo de la page entière → l'app ouvre la même page, prête à toucher.
 - **Photo d'une pièce seule, IA en dernier recours** : la couleur élimine d'abord les pièces impossibles du set, puis l'IA compare la photo à une seule planche d'images (environ 1 700 tokens).
 - **Chercher dans un tas** : choisissez les pièces manquantes, prenez le tas en photo (ou filmez en https) → l'IA encadre les pièces trouvées. L'IA reçoit l'image de référence de chaque pièce cherchée.
@@ -25,6 +25,12 @@ npm run lan
 - IA : mettez votre clé dans `.env.local` (`GEMINI_API_KEY=...`, gratuite sur https://aistudio.google.com/apikey) puis relancez.
 
 > Les données (`data/`) ne sont pas versionnées. Sur Vercel, le stockage fichier n'est pas persistant : l'usage prévu est le serveur local.
+
+## Application iPhone et Android
+
+`mobile/` contient l'app (IPA et APK compilés par GitHub, workflow *Mobile Build*). Elle trouve le PC sur le Wi-Fi, ou lit son QR code, puis affiche BrickVault en plein écran.
+
+Le PC reste nécessaire : il garde les données et analyse les notices. Une version sans PC demanderait de porter sur le téléphone le catalogue complet, la lecture des PDF et la synchronisation de la famille.
 
 ## Comment le livret est analysé (`scripts/manual-worker.mjs`)
 

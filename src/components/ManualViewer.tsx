@@ -19,12 +19,13 @@ interface Page {
   n: number;
   r: number;
   items: Item[];
+  wait?: 1;
 }
 type Manual =
   | { status: "none" }
   | { status: "working"; step: "queue" | "search" | "download" | "analyze"; progress: number; mb?: number }
   | { status: "unavailable"; error: string }
-  | { status: "ready"; num: string; booklets: number; pages: Page[] };
+  | { status: "ready"; num: string; booklets: number; progress?: number; pages: Page[] };
 
 interface PageRef {
   b: number;
@@ -62,10 +63,14 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
   const [message, setMessage] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const touchX = useRef<number | null>(null);
+  const placed = useRef(false);
+  const [retry, setRetry] = useState(0);
 
   const ready = manual.status === "ready" ? manual : null;
+  const reading = ready?.progress !== undefined;
   const pages = useMemo(() => ready?.pages ?? [], [ready]);
   const page = pages[pos];
+  const complete = !!ready && !reading;
   const byKey = useMemo(() => new Map(set.parts.map((p) => [`${p.partNum}_${p.colorId}`, p])), [set.parts]);
 
   // Prépare la notice (une seule fois par set), puis suit l'avancement
@@ -78,7 +83,9 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
         if (stop) return;
         setManual(m);
         setError(null);
-        if (m.status === "ready") {
+        if (m.status === "ready" && m.progress !== undefined) timer = setTimeout(() => step("GET"), 1500);
+        if (m.status === "ready" && !placed.current) {
+          placed.current = true;
           const saved = Number(localStorage.getItem(lastPage(set.setNum)));
           const first = m.pages.findIndex((p) => p.items.some((i) => !i.inv));
           setPos(saved > 0 && saved < m.pages.length ? saved : Math.max(0, first));
@@ -115,7 +122,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
 
   // Photo du livret papier → bonne page
   useEffect(() => {
-    if (!ready || !file) return;
+    if (!complete || !file) return;
     let stop = false;
     setLocating(true);
     setLocated(null);
@@ -142,7 +149,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
     return () => {
       stop = true;
     };
-  }, [ready, file, set.id, open]);
+  }, [complete, file, set.id, open]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -185,7 +192,9 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
         </button>
         <div className="min-w-0 flex-1">
           <h2 className="font-bold text-[15px] leading-tight truncate">Livret · {set.name}</h2>
-          <p className="text-[11px] text-zinc-400">Touchez une pièce : −1</p>
+          <p className="text-xs text-zinc-400" role="status">
+            {reading ? `Repérage des pièces : ${Math.round((ready?.progress ?? 0) * 100)} %` : "Touchez une pièce : −1"}
+          </p>
         </div>
         <input
           ref={fileRef}
@@ -201,7 +210,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
         />
         <button
           onClick={() => fileRef.current?.click()}
-          disabled={!ready || locating}
+          disabled={!complete || locating}
           className="h-10 px-3 rounded-xl bg-purple-600 text-white text-sm font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
         >
           <Camera className="w-4 h-4" /> Livret papier
@@ -226,6 +235,9 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
           </div>
         )}
 
+        {reading && file && (
+          <p className="px-4 py-2.5 text-sm text-center bg-purple-600/20 text-purple-200">Votre photo sera cherchée dès que tout le livret est lu. Vous pouvez déjà le feuilleter.</p>
+        )}
         {locating && (
           <div className="flex items-center justify-center gap-2 py-3 text-sm text-purple-200 bg-purple-600/20">
             <Loader2 className="w-4 h-4 animate-spin" /> Recherche de la page…
@@ -270,7 +282,15 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
           page && (
             <>
               <div className="relative w-full bg-white mx-auto" style={{ aspectRatio: page.r, maxWidth: `calc(62vh * ${page.r})` }}>
-                <img key={src(page)} src={src(page)} alt={`Page ${page.n}`} className="absolute inset-0 w-full h-full" draggable={false} />
+                {reading && <Loader2 className="absolute inset-0 m-auto w-8 h-8 animate-spin text-zinc-400" aria-label="Page en préparation" />}
+                <img
+                  key={`${src(page)}${retry}`}
+                  src={`${src(page)}${retry ? `&r=${retry}` : ""}`}
+                  alt={`Page ${page.n}`}
+                  className="absolute inset-0 w-full h-full"
+                  draggable={false}
+                  onError={() => reading && setTimeout(() => setRetry((r) => r + 1), 800)}
+                />
                 {page.items.map((it, i) => {
                   const part = it.key ? byKey.get(it.key) : undefined;
                   const m = part?.missingQty ?? 0;
@@ -305,7 +325,9 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
                   })}
                 </div>
               ) : (
-                <p className="py-6 text-center text-sm text-zinc-500">Pas de liste de pièces sur cette page.</p>
+                <p className="py-6 text-center text-sm text-zinc-400">
+                  {page.wait ? "Les pièces de cette page arrivent…" : "Pas de liste de pièces sur cette page."}
+                </p>
               )}
             </>
           )

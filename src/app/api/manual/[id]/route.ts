@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { elementResolver, getManualIndex, getManualState, manualNumber, startManual } from "@/lib/manual";
+import { elementResolver, getManualIndex, getManualState, getPartialManual, manualNumber, startManual } from "@/lib/manual";
 import { readStore } from "@/lib/store";
 
 export const runtime = "nodejs";
@@ -13,7 +13,7 @@ async function respond(id: string, start: boolean) {
   const num = manualNumber(set.setNum);
   if (!num) return NextResponse.json({ status: "unavailable", error: "Pas de notice officielle pour un set perso." });
   const state = start ? await startManual(num) : await getManualState(num);
-  const idx = state.status === "ready" ? await getManualIndex(num) : null;
+  const idx = state.status === "ready" ? await getManualIndex(num) : await getPartialManual(num);
   if (!idx) return NextResponse.json(state);
 
   const resolve = await elementResolver(
@@ -35,9 +35,9 @@ async function respond(id: string, start: boolean) {
         inv: it.inv,
       });
     }
-    pages.push({ b: p.b, n: p.n, r: p.r, items });
+    pages.push({ b: p.b, n: p.n, r: p.r, items, wait: p.wait });
   }
-  return NextResponse.json({ status: "ready", num, booklets: idx.booklets.length, pages });
+  return NextResponse.json({ status: "ready", num, booklets: idx.booklets.length, progress: idx.progress, pages });
 }
 
 /** GET → état de la notice, et son contenu quand elle est prête */

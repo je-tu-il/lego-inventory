@@ -26,11 +26,13 @@ export interface RawItem {
   box: number[];
   inv?: 1;
 }
-export interface RawPage { b: number; n: number; r: number; items: RawItem[] }
+export interface RawPage { b: number; n: number; r: number; items: RawItem[]; wait?: 1 }
 export interface ManualIndex {
   version: number;
   booklets: Array<{ file: string }>;
   pages: RawPage[];
+  /** 0 à 1 tant que l'analyse continue ; absent quand tout est fini */
+  progress?: number;
 }
 
 export type ManualState =
@@ -72,16 +74,33 @@ export async function getManualIndex(num: string): Promise<ManualIndex | null> {
   }
 }
 
+/** Notice en cours d'analyse : les pages déjà prêtes se lisent sans attendre la fin */
+export async function getPartialManual(num: string): Promise<ManualIndex | null> {
+  const s = states.get(num);
+  if (s?.status !== "working" || s.step !== "analyze") return null;
+  return fs
+    .readFile(path.join(manualDir(num), "partial.json"), "utf8")
+    .then((t) => JSON.parse(t) as ManualIndex)
+    .catch(() => null);
+}
+
+/** Page demandée avant d'être prête : l'analyse la fait passer devant */
+export async function waitForPage(num: string, b: number, n: number): Promise<Buffer | null> {
+  const file = path.join(manualDir(num), `${b}-${n}.jpg`);
+  const read = () => fs.readFile(file).catch(() => null);
+  let page = await read();
+  if (page || states.get(num)?.status !== "working") return page;
+  await fs.writeFile(path.join(manualDir(num), "want.json"), JSON.stringify({ b, n })).catch(() => {});
+  for (let i = 0; i < 60 && !page; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    page = await read();
+  }
+  return page;
+}
+
 export async function getManualState(num: string): Promise<ManualState> {
   const s = states.get(num);
   if (s?.status === "working") {
-    if (s.step === "analyze") {
-      const p = await fs
-        .readFile(path.join(manualDir(num), "progress.json"), "utf8")
-        .then((t) => JSON.parse(t) as { done: number; total: number })
-        .catch(() => null);
-      return { ...s, progress: p ? p.done / p.total : 0 };
-    }
     return s;
   }
   if (await getManualIndex(num)) return { status: "ready" };
@@ -128,14 +147,15 @@ async function prepare(num: string) {
 
   const dir = manualDir(num);
   await fs.mkdir(dir, { recursive: true });
-  const booklets: Array<{ file: string }> = [];
+  // dans l'ordre des livrets, même si le deuxième finit de se télécharger avant
+  const booklets = urls.map((u) => ({ file: path.basename(new URL(u).pathname) }));
   let total = 0;
   for (const u of urls) {
     const h = await fetch(u, { method: "HEAD", signal: AbortSignal.timeout(20_000) });
     total += Number(h.headers.get("content-length")) || 0;
   }
   let got = 0;
-  for (const u of urls) {
+  await Promise.all(urls.map(async (u) => {
     const file = path.basename(new URL(u).pathname);
     const dest = path.join(dir, file);
     const r = await fetch(u, { headers: { "User-Agent": UA }, signal: AbortSignal.timeout(15 * 60_000) });
@@ -149,10 +169,9 @@ async function prepare(num: string) {
     await pipeline(body, createWriteStream(dest));
     const size = (await fs.stat(dest)).size;
     if (expected && size !== expected) throw new Error(`PDF incomplet (${size}/${expected})`);
-    booklets.push({ file });
-  }
+  }));
   await fs.writeFile(path.join(dir, "booklets.json"), JSON.stringify(booklets));
-  await fs.rm(path.join(dir, "progress.json"), { force: true });
+  for (const f of ["partial.json", "want.json"]) await fs.rm(path.join(dir, f), { force: true });
 
   states.set(num, { status: "working", step: "analyze", progress: 0 });
   await new Promise<void>((resolve, reject) => {
@@ -163,7 +182,7 @@ async function prepare(num: string) {
     p.on("error", reject);
     p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`analyse : ${err || code}`))));
   });
-  await Promise.all(booklets.map((b) => fs.rm(path.join(dir, b.file), { force: true })));
+  await Promise.all([...booklets.map((b) => b.file), "partial.json", "want.json"].map((f) => fs.rm(path.join(dir, f), { force: true })));
   indexes.delete(num);
   features.delete(num);
   const idx = await getManualIndex(num);

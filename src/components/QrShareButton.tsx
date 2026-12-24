@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { QrCode, X } from "lucide-react";
 import QRCode from "qrcode";
 
@@ -36,7 +37,10 @@ export default function QrShareButton() {
 
   useEffect(() => {
     if (!url) return;
-    QRCode.toDataURL(url, { width: 280, margin: 2 }).then(setQr).catch(() => setQr(""));
+    // Vectoriel : net sur tous les écrans, avec la marge blanche que les appareils photo attendent
+    QRCode.toString(url, { type: "svg", margin: 4, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } })
+      .then((svg) => setQr(`data:image/svg+xml;utf8,${encodeURIComponent(svg)}`))
+      .catch(() => setQr(""));
   }, [url]);
 
   return (
@@ -44,14 +48,16 @@ export default function QrShareButton() {
       <button
         onClick={() => setOpen(true)}
         title="Ouvrir sur mon téléphone (QR code)"
+        aria-label="Ouvrir sur mon téléphone"
         className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-zinc-100 cursor-pointer"
       >
         <QrCode className="w-4 h-4" />
       </button>
 
-      {open && (
+      {/* hors de l'en-tête flouté, qui enfermerait la fenêtre dans sa propre hauteur */}
+      {open && createPortal(
         <div
-          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[60] bg-black/90 overflow-y-auto grid place-items-center p-4"
           onClick={() => setOpen(false)}
         >
           <div
@@ -71,14 +77,14 @@ export default function QrShareButton() {
             </p>
             <div className="mt-4 flex justify-center">
               {qr ? (
-                <img src={qr} alt={url} className="w-60 h-60 rounded-xl bg-white" />
+                <img src={qr} alt={url} className="w-full max-w-72 aspect-square rounded-2xl bg-white" />
               ) : (
-                <div className="w-60 h-60 rounded-xl bg-zinc-800 animate-pulse" />
+                <div className="w-full max-w-72 aspect-square rounded-2xl bg-zinc-800 animate-pulse" />
               )}
             </div>
             <p className="mt-3 font-mono text-sm text-amber-300 break-all">{url}</p>
             {url.startsWith("https://") && (
-              <p className="mt-1 text-[11px] text-zinc-400">
+              <p className="mt-1 text-sm text-zinc-300">
                 Le téléphone affichera « connexion non privée » : c&apos;est normal (certificat de votre PC).
                 Touchez « Paramètres avancés » puis « Continuer ».
               </p>
@@ -89,7 +95,7 @@ export default function QrShareButton() {
                   <button
                     key={u.url}
                     onClick={() => setSelected(i)}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-mono cursor-pointer ${
+                    className={`min-h-11 px-3 rounded-lg text-sm cursor-pointer ${
                       i === selected ? "bg-amber-400 text-zinc-950" : "bg-zinc-800 text-zinc-300"
                     }`}
                   >
@@ -99,7 +105,8 @@ export default function QrShareButton() {
               </div>
             )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );

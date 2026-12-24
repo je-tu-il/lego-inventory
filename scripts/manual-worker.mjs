@@ -6,16 +6,23 @@
  *   - features.bin         : les repères visuels des pages (pour les reconnaître sur une photo)
  *   - index.json           : pour chaque page, la position des pièces et leur n° d'élément
  *
+ * Le livret s'ouvre tout de suite : partial.json suit l'avancement. Les images viennent d'abord, en
+ * partant de la page lue (want.json), puis l'inventaire, puis les pièces de chaque page. La
+ * vérification d'ensemble, qui a besoin de tout, passe en dernier.
+ *
  * Principe : la notice contient du vrai texte. Dans les pages d'inventaire (à la fin), chaque
  * image est suivie de « 2x » puis de son n° d'élément. Dans les étapes, il n'y a que « 2x »,
  * mais l'illustration est la même : on la compare à celles de l'inventaire.
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import * as mupdf from "mupdf";
+import sharp from "sharp";
 import { extractFeatures, PAGE_MAX, PAGE_WIDTHS } from "../src/lib/page-match.mjs";
 
-const DIR = process.argv[2];
+const DIR = isMainThread ? process.argv[2] : workerData.dir;
 const VERSION = 1;
 const SCALE = 3; // finesse d'analyse (3 px par point)
 const VIEW_W = 1300; // largeur des pages affichées
@@ -143,80 +150,78 @@ function distance(a, b) {
 }
 
 const booklets = JSON.parse(fs.readFileSync(path.join(DIR, "booklets.json"), "utf8"));
-const pages = [];
-const stock = []; // vignettes de l'inventaire : {el, qty, ...empreinte}
-const uses = []; // vignettes des étapes
-const feats = [];
-const docs = booklets.map((b) => mupdf.Document.openDocument(fs.readFileSync(path.join(DIR, b.file)), "application/pdf"));
-const total = docs.reduce((a, d) => a + d.countPages(), 0);
+const opened = new Map();
+function loadPage(b, i) {
+  if (!opened.has(b)) opened.set(b, mupdf.Document.openDocument(fs.readFileSync(path.join(DIR, booklets[b].file)), "application/pdf"));
+  const page = opened.get(b).loadPage(i);
+  const [x0, y0, x1, y1] = page.getBounds();
+  return { page, x0, y0, W: x1 - x0, H: y1 - y0 };
+}
+const isLabel = (l) => /^\d{1,3}\s?x$/i.test(l.t);
+const isElement = (l) => /^\d{5,8}$/.test(l.t);
 
-docs.forEach((doc, b) => {
-  for (let i = 0; i < doc.countPages(); i++) {
-    const page = doc.loadPage(i);
-    const [px0, py0, px1, py1] = page.getBounds();
-    const W = px1 - px0;
-    const H = py1 - py0;
-    const words = readWords(page).map((l) => ({ ...l, b: [l.b[0] - px0, l.b[1] - py0, l.b[2] - px0, l.b[3] - py0] }));
-    const labels = words.filter((l) => /^\d{1,3}\s?x$/i.test(l.t));
-    const elements = words.filter((l) => /^\d{5,8}$/.test(l.t));
+/** L'image à feuilleter */
+async function renderImage(b, i) {
+  const { page, W } = loadPage(b, i);
+  const view = page.toPixmap(mupdf.Matrix.scale(VIEW_W / W, VIEW_W / W), mupdf.ColorSpace.DeviceRGB, false);
+  const width = view.getWidth(), height = view.getHeight(), stride = view.getStride();
+  const all = Buffer.from(view.getPixels());
+  const data = stride === width * 3 ? all : Buffer.concat(Array.from({ length: height }, (_, y) => all.subarray(y * stride, y * stride + width * 3)));
+  view.destroy();
+  page.destroy();
+  const file = path.join(DIR, `${b}-${i + 1}.jpg`);
+  await sharp(data, { raw: { width, height, channels: 3 } }).jpeg({ quality: 78 }).toFile(`${file}.tmp`);
+  fs.renameSync(`${file}.tmp`, file);
+}
 
-    const view = page.toPixmap(mupdf.Matrix.scale(VIEW_W / W, VIEW_W / W), mupdf.ColorSpace.DeviceRGB, false);
-    fs.writeFileSync(path.join(DIR, `${b}-${i + 1}.jpg`), view.asJPEG(78));
-    view.destroy();
-    const gp = page.toPixmap(mupdf.Matrix.scale(PAGE_WIDTHS[0] / W, PAGE_WIDTHS[0] / W), mupdf.ColorSpace.DeviceGray, false);
-    const gw = gp.getWidth();
-    const gh = gp.getHeight();
-    const px = gp.getPixels();
-    const stride = gp.getStride();
-    const g = new Uint8Array(gw * gh);
-    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) g[y * gw + x] = px[y * stride + x];
-    feats.push(extractFeatures({ g, w: gw, h: gh }, PAGE_WIDTHS, PAGE_MAX));
-    gp.destroy();
+/** Les repères visuels, pour reconnaître la page sur une photo */
+function readFeatures(b, i) {
+  const { page, W } = loadPage(b, i);
+  const gp = page.toPixmap(mupdf.Matrix.scale(PAGE_WIDTHS[0] / W, PAGE_WIDTHS[0] / W), mupdf.ColorSpace.DeviceGray, false);
+  const gw = gp.getWidth(), gh = gp.getHeight(), px = gp.getPixels(), stride = gp.getStride();
+  const g = new Uint8Array(gw * gh);
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) g[y * gw + x] = px[y * stride + x];
+  gp.destroy();
+  page.destroy();
+  return extractFeatures({ g, w: gw, h: gh }, PAGE_WIDTHS, PAGE_MAX);
+}
 
-    const entry = {
-      b,
-      n: i + 1,
-      r: +(W / H).toFixed(4),
-      items: [],
-    };
-    pages.push(entry);
-
-    if (labels.length) {
-      const pm = page.toPixmap(mupdf.Matrix.scale(SCALE, SCALE), mupdf.ColorSpace.DeviceRGB, false);
-      const img = { d: pm.getPixels(), w: pm.getWidth(), h: pm.getHeight(), n: pm.getNumberOfComponents() };
-      const mask = new Uint8Array(img.w * img.h);
-      for (const l of words) {
-        const [a, c, e, f] = l.b.map((v) => Math.round(v * SCALE));
-        for (let y = Math.max(0, c); y < Math.min(img.h, f); y++) mask.fill(1, y * img.w + Math.max(0, a), y * img.w + Math.min(img.w, e));
-      }
-      for (const l of labels) {
-        const d = drawingAbove(img, l, mask);
-        const lh = l.b[3] - l.b[1];
-        // n° d'élément imprimé juste en dessous de « 2x » → page d'inventaire
-        const el = elements.find((e) => Math.abs(e.b[0] - l.b[0]) < lh * 1.5 && e.b[1] - l.b[1] > lh * 0.3 && e.b[1] - l.b[1] < lh * 2);
-        if (!d) {
-          if (el) entry.items.push({ el: el.t, q: parseInt(l.t), box: norm([l.b[0], l.b[1] - lh * 3, Math.max(l.b[2], el.b[2]), el.b[3]], W, H), inv: 1 });
-          continue;
-        }
-        const lb = el ? el.b : l.b;
-        const box = norm(
-          [Math.min(d.box[0] / SCALE, l.b[0]), Math.min(d.box[1] / SCALE, l.b[1]), Math.max(d.box[2] / SCALE, lb[2]), Math.max(d.box[3] / SCALE, lb[3])],
-          W, H
-        );
-        const pic = norm(d.box.map((v) => v / SCALE), W, H);
-        const item = { q: parseInt(l.t), box, pic };
-        entry.items.push(item);
-        if (el) {
-          Object.assign(item, { el: el.t, inv: 1 });
-          stock.push({ el: el.t, q: item.q, ...d, diag: d.diag / H });
-        } else uses.push({ item, entry, size: l.s / H, ...d, diag: d.diag / H });
-      }
-      pm.destroy();
+/** Les pièces dessinées sur la page */
+function readParts(b, i) {
+  const { page, x0, y0, W, H } = loadPage(b, i);
+  const words = readWords(page).map((l) => ({ ...l, b: [l.b[0] - x0, l.b[1] - y0, l.b[2] - x0, l.b[3] - y0] }));
+  const labels = words.filter(isLabel), elements = words.filter(isElement), found = [];
+  if (labels.length) {
+    const pm = page.toPixmap(mupdf.Matrix.scale(SCALE, SCALE), mupdf.ColorSpace.DeviceRGB, false);
+    const img = { d: pm.getPixels(), w: pm.getWidth(), h: pm.getHeight(), n: pm.getNumberOfComponents() };
+    const mask = new Uint8Array(img.w * img.h);
+    for (const l of words) {
+      const [a, c, e, f] = l.b.map((v) => Math.round(v * SCALE));
+      for (let y = Math.max(0, c); y < Math.min(img.h, f); y++) mask.fill(1, y * img.w + Math.max(0, a), y * img.w + Math.min(img.w, e));
     }
-    page.destroy();
-    if (i % 5 === 4) writeJson("progress.json", { done: pages.length, total });
+    for (const l of labels) {
+      const d = drawingAbove(img, l, mask);
+      const lh = l.b[3] - l.b[1];
+      // n° d'élément imprimé juste en dessous de « 2x » → page d'inventaire
+      const el = elements.find((e) => Math.abs(e.b[0] - l.b[0]) < lh * 1.5 && e.b[1] - l.b[1] > lh * 0.3 && e.b[1] - l.b[1] < lh * 2);
+      if (!d) {
+        if (el) found.push({ item: { el: el.t, q: parseInt(l.t), box: norm([l.b[0], l.b[1] - lh * 3, Math.max(l.b[2], el.b[2]), el.b[3]], W, H), inv: 1 } });
+        continue;
+      }
+      const lb = el ? el.b : l.b;
+      const box = norm(
+        [Math.min(d.box[0] / SCALE, l.b[0]), Math.min(d.box[1] / SCALE, l.b[1]), Math.max(d.box[2] / SCALE, lb[2]), Math.max(d.box[3] / SCALE, lb[3])],
+        W, H
+      );
+      const item = { q: parseInt(l.t), box, pic: norm(d.box.map((v) => v / SCALE), W, H) };
+      if (el) Object.assign(item, { el: el.t, inv: 1 });
+      found.push({ item, size: l.s / H, ...d, diag: d.diag / H });
+    }
+    pm.destroy();
   }
-});
+  page.destroy();
+  return found;
+}
 
 function norm(b, W, H) {
   return [b[0] / W, b[1] / H, b[2] / W, b[3] / H].map((v) => +Math.min(1, Math.max(0, v)).toFixed(4));
@@ -225,6 +230,170 @@ function median(a) {
   const s = [...a].sort((x, y) => x - y);
   return s[Math.floor(s.length / 2)];
 }
+
+if (!isMainThread) {
+  sharp.concurrency(1);
+  const tasks = { image: renderImage, parts: readParts, features: readFeatures };
+  parentPort.on("message", async ({ kind, k, b, i }) => {
+    try {
+      parentPort.postMessage({ kind, k, value: await tasks[kind](b, i) });
+    } catch (e) {
+      parentPort.postMessage({ kind, k, error: String(e?.message ?? e) });
+    }
+  });
+} else await main();
+
+async function main() {
+// Le serveur et le téléphone passent avant l'analyse
+try { os.setPriority(10); } catch {}
+const pages = [], stock = [], uses = [], feats = [], found = [];
+const inventoryPages = new Set();
+booklets.forEach((_, b) => {
+  loadPage(b, 0).page.destroy();
+  for (let i = 0; i < opened.get(b).countPages(); i++) {
+    const { page, W, H } = loadPage(b, i);
+    pages.push({ b, n: i + 1, r: +(W / H).toFixed(4), items: [] });
+    page.destroy();
+  }
+});
+const todo = { image: new Set(pages.keys()), parts: new Set(pages.keys()), features: new Set(pages.keys()) };
+let finished = 0, unscanned = pages.length, lastWrite = 0;
+
+const inventoryKnown = () => unscanned === 0 && [...inventoryPages].every((k) => found[k]);
+const publish = (force) => {
+  if (!force && Date.now() - lastWrite < 600) return;
+  lastWrite = Date.now();
+  const known = inventoryKnown();
+  writeJson("partial.json", {
+    version: VERSION,
+    booklets,
+    progress: finished / pages.length / 3,
+    pages: pages.map((p, k) => (known && found[k] ? p : { ...p, items: [], wait: 1 })),
+  });
+};
+const fillStock = () => {
+  stock.length = 0;
+  for (const page of found) for (const u of page ?? []) if (u.item.inv && u.desc) stock.push({ ...u, el: u.item.el, q: u.item.q });
+};
+
+/** Rapprochement provisoire d'une page : on n'affirme que ce qui est très net, sinon on propose. */
+function guess(k) {
+  for (const u of found[k] ?? []) {
+    if (u.item.inv) continue;
+    const seen = [];
+    for (const l of stock.map((x) => ({ el: x.el, v: distance(u, x) })).sort((a, b) => a.v - b.v)) {
+      if (seen.length >= 4) break;
+      if (!seen.some((x) => x.el === l.el)) seen.push(l);
+    }
+    if (!seen.length) continue;
+    if (seen[0].v < 0.6 && (seen[1]?.v ?? 9) - seen[0].v > 0.12) u.item.el = seen[0].el;
+    else u.item.alt = seen.map((x) => x.el);
+  }
+}
+const inventoryDone = () => {
+  fillStock();
+  found.forEach((_, k) => guess(k));
+};
+
+let want = 0;
+const readWant = () => {
+  try {
+    const w = JSON.parse(fs.readFileSync(path.join(DIR, "want.json"), "utf8"));
+    const k = pages.findIndex((p) => p.b === w.b && p.n === w.n);
+    if (k >= 0) want = k;
+  } catch {}
+};
+/** La première page à faire en avançant depuis la page lue, puis en reprenant au début */
+const nearest = (set, max = pages.length) => {
+  for (let d = 0; d < Math.min(max, pages.length); d++) if (set.has((want + d) % pages.length)) return (want + d) % pages.length;
+  return -1;
+};
+function nextTask() {
+  const inventory = [...inventoryPages].find((k) => todo.parts.has(k)) ?? -1;
+  for (const [kind, k] of [
+    ["image", nearest(todo.image, 5)],
+    ["parts", inventory],
+    ["parts", unscanned ? -1 : nearest(todo.parts, 10)],
+    ["image", nearest(todo.image)],
+    ["parts", nearest(todo.parts)],
+    ["features", nearest(todo.features)],
+  ]) if (k >= 0) return { kind, k };
+  return null;
+}
+
+function receive({ kind, k, value, error }) {
+  finished++;
+  if (error) throw new Error(`page ${k + 1} : ${error}`);
+  if (kind === "features") feats[k] = value;
+  if (kind !== "parts") return;
+  found[k] = value;
+  pages[k].items = value.map((u) => u.item);
+  if (!inventoryKnown()) return;
+  if (inventoryPages.has(k)) inventoryDone();
+  else guess(k);
+}
+
+const bytes = booklets.reduce((a, b) => a + fs.statSync(path.join(DIR, b.file)).size, 0);
+const count = Math.max(1, Math.min(bytes > 90e6 ? 2 : 4, Math.floor(os.cpus().length / 2)));
+await new Promise((resolve, reject) => {
+  let busy = 0;
+  const threads = Array.from({ length: count }, () => new Worker(new URL(import.meta.url), { workerData: { dir: DIR } }));
+  const give = (t) => {
+    readWant();
+    const task = nextTask();
+    if (!task) {
+      if (!busy && !unscanned) resolve(Promise.all(threads.map((x) => x.terminate())));
+      return;
+    }
+    todo[task.kind].delete(task.k);
+    busy++;
+    t.postMessage({ ...task, b: pages[task.k].b, i: pages[task.k].n - 1 });
+  };
+  const safely = (f) => {
+    try {
+      f();
+    } catch (e) {
+      reject(e);
+    }
+  };
+  for (const t of threads) {
+    t.on("error", reject);
+    t.on("message", (m) => safely(() => {
+      busy--;
+      receive(m);
+      publish();
+      give(t);
+    }));
+    give(t);
+  }
+  publish(true);
+  // Pendant que les premières images se font : repérer les pages d'inventaire, en partant de la fin
+  const scan = () => safely(() => {
+    for (let n = 0; n < 4 && unscanned > 0; n++) {
+      const k = --unscanned;
+      const { page } = loadPage(pages[k].b, pages[k].n - 1);
+      const words = readWords(page);
+      page.destroy();
+      if (words.filter(isElement).length > 2 && words.some(isLabel)) inventoryPages.add(k);
+    }
+    if (unscanned) return setImmediate(scan);
+    if (inventoryKnown()) inventoryDone();
+    publish(true);
+    if (!busy) give(threads[0]);
+  });
+  setImmediate(scan);
+});
+
+// Tout est lu : on refait le rapprochement avec l'ensemble, dans l'ordre des pages
+fillStock();
+pages.forEach((entry, k) => {
+  for (const u of found[k]) {
+    if (u.item.inv) continue;
+    delete u.item.el;
+    delete u.item.alt;
+    uses.push({ entry, ...u });
+  }
+});
 
 // Les étiquettes des pièces ont toutes la même taille ; les gros « 2x » des sous-ensembles (à refaire
 // 2 fois) sont écrits plus gros : on ne les garde pas.
@@ -288,3 +457,4 @@ writeJson("index.json", {
   inventory: stock.map((s) => [s.el, s.q]),
 });
 console.log(JSON.stringify({ pages: pages.length, inventory: stock.length, steps: steps.length, sure: steps.filter((u) => u.item.el).length }));
+}

@@ -37,5 +37,5 @@ export async function GET(request: Request) {
     urls.push({ url: httpUrl, label: "Simple" });
     if (httpsPort) urls.push({ url: `https://${ip}:${httpsPort}/`, label: "Avec caméra en direct" });
   }
-  return NextResponse.json({ urls });
+  return NextResponse.json({ app: "brickvault", urls });
 }
