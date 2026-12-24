@@ -1,4 +1,5 @@
 import { GoogleGenAI, ThinkingLevel, type GenerateContentParameters, type Part, type PartMediaResolutionLevel, type Schema } from "@google/genai";
+import { aiKey, NO_KEY_HELP } from "@/lib/ai-key";
 
 /**
  * Appel Gemini optimisé coût / vitesse :
@@ -22,7 +23,7 @@ export async function geminiJson<T>(
   schema: Schema,
   maxOutputTokens = 512
 ): Promise<{ data: T; usage: GeminiUsage }> {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = aiKey();
   if (!apiKey) throw new MissingKeyError("GEMINI_API_KEY manquante");
   const ai = new GoogleGenAI({ apiKey });
   const t0 = Date.now();
@@ -97,8 +98,7 @@ export function aiErrorResponse(err: unknown) {
     return {
       status: 503,
       body: {
-        error:
-          "IA non configurée : ajoutez GEMINI_API_KEY dans le fichier .env.local du serveur (clé gratuite sur aistudio.google.com/apikey), puis relancez.",
+        error: NO_KEY_HELP,
         code: "NO_KEY",
       },
     };

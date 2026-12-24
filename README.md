@@ -26,13 +26,20 @@ npm run lan
 
 > Les données (`data/`) ne sont pas versionnées. Sur Vercel, le stockage fichier n'est pas persistant : l'usage prévu est le serveur local.
 
-## Application iPhone et Android
+## Application iPhone et Android (sans ordinateur)
 
-`mobile/` contient l'app (IPA et APK compilés par GitHub, workflow *Mobile Build*). Elle trouve le PC sur le Wi-Fi, ou lit son QR code, puis affiche BrickVault en plein écran.
+L'app du téléphone fait tout elle-même : elle ne cherche plus de PC. Elle contient les mêmes écrans et le même code que la version ordinateur, compilés par `npm run phone:build` ; seul ce qui dépend de la machine change (`src/phone/`).
 
-Le PC reste nécessaire : il garde les données et analyse les notices. Une version sans PC demanderait de porter sur le téléphone le catalogue complet, la lecture des PDF et la synchronisation de la famille.
+- **Dans le téléphone** : sets, pièces manquantes, catalogue LEGO complet (18 Mo), lecture des livrets (MuPDF en WebAssembly), reconnaissance d'une page en photo.
+- **Internet, une seule fois par élément** : le PDF d'un livret (lego.com) et les images des pièces (Rebrickable). Ensuite tout s'ouvre hors ligne.
+- **Famille (facultatif)** : Réglages → « Créer une famille », puis l'autre téléphone photographie le QR code. L'échange est direct entre les téléphones et chiffré (WebRTC). Ils se trouvent par des relais publics Nostr, qui ne voient que des messages chiffrés. Il faut que l'app soit ouverte des deux côtés en même temps ; sur certains réseaux (4G à 4G, Wi-Fi d'entreprise) la liaison directe peut échouer, le même Wi-Fi est le plus sûr.
+- **Copie** : « Envoyer » crée un fichier à garder ou à transmettre ; « Ouvrir » le relit et le fusionne, sans rien écraser de plus récent.
+- **Reprendre les données du PC** : Réglages → adresse du PC (même Wi-Fi, BrickVault lancé).
+- **IA facultative** : chercher dans un tas demande une clé Gemini personnelle, gardée dans le téléphone. Sans clé, la photo d'une pièce propose les pièces du set de la même couleur.
 
-## Comment le livret est analysé (`scripts/manual-worker.mjs`)
+Pour l'essayer dans un navigateur : `npm run phone:catalogue` (une fois) puis `npm run phone:dev`. L'IPA et l'APK sont faits par GitHub (workflow *Mobile Build*). Réunion des données de deux téléphones : `src/lib/family.ts`, testée par `npm test`.
+
+## Comment le livret est analysé (`src/lib/manual-core.mjs`)
 
 1. Le PDF contient du vrai texte. Dans l'inventaire de fin de notice, chaque dessin est suivi de « 2x » et de son numéro d'élément.
 2. Dans les étapes, il n'y a que « 2x » : le dessin au-dessus est comparé à ceux de l'inventaire (forme, couleur, taille), sans jamais dépasser la quantité de l'inventaire. Un dessin qui reste ambigu propose un choix.
@@ -55,3 +62,7 @@ Le résultat est gardé dans `data/manuals/<set>/` (environ 7 Mo pour 68 pages, 
 
 3. **Importer sur Vercel** :
    - Allez sur https://vercel.com/new → importez votre dépôt privé `lego-inventory` → ajoutez les 3 variables d'environnement → **Deploy**.
+
+## Licence
+
+[AGPL-3.0](LICENSE), imposée par MuPDF qui est inclus dans l'app : qui reçoit l'app doit pouvoir obtenir ce code source. Catalogue et images : Rebrickable. Livrets : LEGO. BrickVault n'est pas lié au groupe LEGO.

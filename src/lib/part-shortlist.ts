@@ -1,14 +1,9 @@
 /**
  * Tri local avant l'IA : la couleur de la pièce photographiée élimine la plupart des pièces du set,
- * puis les restantes sont réunies dans UNE planche d'images numérotées (au lieu de toute la liste).
+ * puis les restantes sont réunies dans UNE planche d'images numérotées (part-images.ts).
  */
-import { createHash } from "crypto";
-import { promises as fs } from "fs";
-import path from "path";
-import sharp from "sharp";
 import type { LegoPart } from "@/types/lego";
-
-const CACHE = path.join(process.env.BRICKVAULT_DATA_DIR || path.join(process.cwd(), "data"), "part-images");
+import { partImage, thumbnail } from "@/lib/part-images";
 
 type Lab = [number, number, number];
 function lab(r: number, g: number, b: number): Lab {
@@ -31,13 +26,7 @@ type Palette = Array<{ c: Lab; w: number }>;
  */
 export async function palette(image: Buffer): Promise<Palette> {
   const N = 72;
-  const data = await sharp(image)
-    .rotate()
-    .flatten({ background: "#fff" })
-    .resize(N, N, { fit: "contain", background: "#fff" })
-    .toColourspace("srgb")
-    .raw()
-    .toBuffer();
+  const data = await thumbnail(image, N);
   const px: Lab[] = [];
   for (let i = 0; i < N * N; i++) px.push(lab(data[i * 3], data[i * 3 + 1], data[i * 3 + 2]));
   const border: Lab[] = [];
@@ -92,41 +81,4 @@ export async function shortlist(parts: LegoPart[], photo: Palette, max: number):
     })
   );
   return scored.sort((a, b) => a.s - b.s).slice(0, max).map((x) => x.p);
-}
-
-async function partImage(url: string): Promise<Buffer | null> {
-  if (!/^https:\/\/(cdn\.)?rebrickable\.com\//.test(url)) return null;
-  const file = path.join(CACHE, createHash("sha1").update(url).digest("hex"));
-  try {
-    return await fs.readFile(file);
-  } catch {
-    try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
-      if (!r.ok) return null;
-      const buf = Buffer.from(await r.arrayBuffer());
-      await fs.mkdir(CACHE, { recursive: true });
-      await fs.writeFile(file, buf);
-      return buf;
-    } catch {
-      return null;
-    }
-  }
-}
-
-export async function contactSheet(parts: LegoPart[], cols: number, cell: number): Promise<Buffer> {
-  const rows = Math.ceil(parts.length / cols);
-  const layers = await Promise.all(
-    parts.map(async (p, i) => {
-      const left = (i % cols) * cell;
-      const top = Math.floor(i / cols) * cell;
-      const img = p.imgUrl ? await partImage(p.imgUrl) : null;
-      const pic = img ? await sharp(img).resize(cell - 8, cell - 8, { fit: "contain", background: "#fff" }).toBuffer().catch(() => null) : null;
-      const label = `<svg width="${cell}" height="${cell}"><rect x="0.5" y="0.5" width="${cell - 1}" height="${cell - 1}" fill="none" stroke="#bbb"/><rect width="26" height="19" fill="#ff0"/><text x="3" y="15" font-family="Arial" font-weight="bold" font-size="16">${i}</text></svg>`;
-      return [...(pic ? [{ input: pic, left: left + 4, top: top + 4 }] : []), { input: Buffer.from(label), left, top }];
-    })
-  );
-  return sharp({ create: { width: cols * cell, height: rows * cell, channels: 3, background: "#fff" } })
-    .composite(layers.flat())
-    .jpeg({ quality: 85 })
-    .toBuffer();
 }

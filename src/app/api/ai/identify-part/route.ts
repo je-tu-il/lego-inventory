@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { Type, type Schema } from "@google/genai";
 import { aiErrorResponse, geminiJson, inlineImage, withResolution } from "@/lib/gemini";
-import { contactSheet, palette, shortlist } from "@/lib/part-shortlist";
+import { aiKey } from "@/lib/ai-key";
+import { contactSheet } from "@/lib/part-images";
+import { palette, shortlist } from "@/lib/part-shortlist";
 import { lookupPartFromDumps } from "@/lib/rebrickable-dumps";
 import { readStore } from "@/lib/store";
 import type { LegoPart } from "@/types/lego";
@@ -45,6 +47,9 @@ export async function POST(request: Request) {
       const all = (await readStore()).sets.find((s) => s.id === body.setId)?.parts || [];
       setParts = await shortlist(all, await palette(photo), MAX);
     }
+    // Sans clé d'IA : les pièces du set dont la couleur colle le mieux, à choisir à l'œil
+    if (setParts.length && !aiKey())
+      return NextResponse.json({ candidates: setParts.slice(0, 18).map((p) => ({ ...p, confidence: 0, inSet: true })) });
     const image = withResolution(inlineImage(body.imageBase64), "MEDIUM");
 
     const { data, usage } = setParts.length
@@ -52,7 +57,7 @@ export async function POST(request: Request) {
           [
             image,
             withResolution(
-              inlineImage((await contactSheet(setParts, COLS, 128)).toString("base64")),
+              inlineImage(await contactSheet(setParts, COLS, 128)),
               "HIGH"
             ),
             {

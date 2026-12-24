@@ -6,6 +6,8 @@ export interface LegoPart {
   colorRgb: string;
   quantity: number;
   missingQty: number;
+  /** Dernier changement du nombre manquant */
+  at?: string;
   imgUrl: string;
   elementId?: string;
   /** Tous les numéros d'élément LEGO (forme + couleur) connus pour cette pièce */

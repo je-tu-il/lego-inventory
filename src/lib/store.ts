@@ -2,9 +2,7 @@
  * Stockage partagé (synchronisé entre tous les appareils de la maison).
  * Un simple fichier JSON sur le PC qui fait tourner le serveur : data/brickvault.json
  */
-import { promises as fs } from "fs";
-import path from "path";
-import { randomUUID } from "crypto";
+import { readData, writeData } from "@/lib/store-file";
 import type { LegoPart, LegoSet } from "@/types/lego";
 
 export interface Profile {
@@ -26,6 +24,8 @@ export interface StoredSet extends LegoSet {
   ownerId: string;
   updatedAt: string;
   check?: SetCheck;
+  /** Date du dernier changement de vérification, y compris son annulation */
+  checkAt?: string;
 }
 
 /** Version allégée envoyée aux téléphones pour la liste (sans toutes les pièces) */
@@ -34,15 +34,15 @@ export interface SetSummary extends Omit<StoredSet, "parts"> {
   missing: LegoPart[];
 }
 
-interface StoreData {
+export interface StoreData {
   version: 1;
   rev: number;
   profiles: Profile[];
   sets: StoredSet[];
+  /** Sets supprimés (id → date) : sans cette trace, un autre téléphone les ferait revenir */
+  deleted: Record<string, string>;
 }
 
-const DATA_DIR = process.env.BRICKVAULT_DATA_DIR || path.join(process.cwd(), "data");
-const DATA_FILE = path.join(DATA_DIR, "brickvault.json");
 
 const PROFILE_COLORS = ["#f59e0b", "#ef4444", "#10b981", "#3b82f6", "#a855f7", "#ec4899", "#14b8a6", "#f97316"];
 
@@ -55,11 +55,14 @@ const g = globalThis as unknown as {
 
 async function load(): Promise<StoreData> {
   try {
-    const raw = await fs.readFile(DATA_FILE, "utf8");
+    const raw = await readData();
+    if (!raw) return { version: 1, rev: 1, profiles: [], sets: [], deleted: {} };
     const parsed = JSON.parse(raw) as StoreData;
-    return { version: 1, rev: parsed.rev || 1, profiles: parsed.profiles || [], sets: parsed.sets || [] };
-  } catch {
-    return { version: 1, rev: 1, profiles: [], sets: [] };
+    return { version: 1, rev: parsed.rev || 1, profiles: parsed.profiles || [], sets: parsed.sets || [], deleted: parsed.deleted || {} };
+  } catch (err) {
+    // Fichier illisible : surtout ne pas repartir de zéro et l'écraser
+    g.__bvStore = undefined;
+    throw err;
   }
 }
 
@@ -69,11 +72,7 @@ function getStore(): Promise<StoreData> {
 }
 
 async function writeNow() {
-  const data = await getStore();
-  await fs.mkdir(DATA_DIR, { recursive: true });
-  const tmp = `${DATA_FILE}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(data), "utf8");
-  await fs.rename(tmp, DATA_FILE);
+  await writeData(JSON.stringify(await getStore()));
 }
 
 function scheduleSave() {
@@ -84,11 +83,15 @@ function scheduleSave() {
   }, 250);
 }
 
+/** À rendre par la fonction de `mutate` quand rien n'a changé : pas d'écriture, pas de nouvelle version */
+export const UNCHANGED = Symbol("inchangé");
+
 /** Exécute les modifications une par une (pas de conflit entre téléphones) */
 export async function mutate<T>(fn: (data: StoreData) => T | Promise<T>): Promise<T> {
   const run = async () => {
     const data = await getStore();
     const result = await fn(data);
+    if (result === UNCHANGED) return result;
     data.rev++;
     scheduleSave();
     return result;
@@ -107,9 +110,21 @@ export function summarize(s: StoredSet): SetSummary {
   return { ...rest, partsCount: parts.length, missing: parts.filter((p) => p.missingQty > 0) };
 }
 
+/** randomUUID n'existe pas partout dans une page web */
+function newId() {
+  if (globalThis.crypto.randomUUID) return globalThis.crypto.randomUUID();
+  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Change le nombre de pièces manquantes et retient quand (pour la synchronisation) */
+export function setMissing(p: LegoPart, qty: number) {
+  p.missingQty = Math.max(0, Math.min(p.quantity, Math.round(qty)));
+  p.at = new Date().toISOString();
+}
+
 export function newProfile(name: string, existing: Profile[]): Profile {
   return {
-    id: randomUUID(),
+    id: newId(),
     name: name.trim().slice(0, 30),
     color: PROFILE_COLORS[existing.length % PROFILE_COLORS.length],
     createdAt: new Date().toISOString(),
@@ -117,7 +132,7 @@ export function newProfile(name: string, existing: Profile[]): Profile {
 }
 
 export function newStoredSet(base: LegoSet, ownerId: string): StoredSet {
-  return { ...base, id: randomUUID(), ownerId, updatedAt: new Date().toISOString() };
+  return { ...base, id: newId(), ownerId, updatedAt: new Date().toISOString() };
 }
 
 /**

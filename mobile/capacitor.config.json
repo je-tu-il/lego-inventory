@@ -1,1 +1,1 @@
-{ "appId": "fr.jules.brickvault", "appName": "BrickVault", "webDir": "www", "backgroundColor": "#ffc42e", "server": { "androidScheme": "http", "cleartext": true, "allowNavigation": ["*", "*.*.*.*"] } }
+{ "appId": "fr.jules.brickvault", "appName": "BrickVault", "webDir": "www", "backgroundColor": "#09090b", "server": { "androidScheme": "http", "cleartext": true } }

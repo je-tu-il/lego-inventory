@@ -33,4 +33,8 @@ qr-telephone.png
 
 # donnees partagees de la famille (serveur local)
 /data/
+
+# application du telephone
+/dist-phone/
+/mobile/public/catalog/
 /.next-test/

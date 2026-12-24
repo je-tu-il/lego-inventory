@@ -11,9 +11,8 @@ import path from "path";
 import { Readable } from "stream";
 import { pipeline } from "stream/promises";
 import sharp from "sharp";
+import { unpackFeatures } from "@/lib/manual-core.mjs";
 import { findPage, type Features, type Gray } from "@/lib/page-match.mjs";
-import { findElement } from "@/lib/rebrickable-dumps";
-import type { LegoPart } from "@/types/lego";
 
 const ROOT = path.join(process.env.BRICKVAULT_DATA_DIR || path.join(process.cwd(), "data"), "manuals");
 const VERSION = 1;
@@ -207,13 +206,7 @@ async function getFeatures(num: string): Promise<Features[]> {
   const hit = features.get(num);
   if (hit) return hit;
   const raw = await fs.readFile(path.join(manualDir(num), "features.bin"));
-  const buf = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer;
-  const list: Features[] = [];
-  for (let o = 0; o < buf.byteLength; ) {
-    const n = new Int32Array(buf, o, 1)[0];
-    list.push({ n, xy: new Float32Array(buf, o + 4, n * 2), d: new Int32Array(buf, o + 4 + n * 8, n * 8) });
-    o += 4 + n * 40;
-  }
+  const list = unpackFeatures(raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength) as ArrayBuffer);
   if (features.size > 5) features.delete(features.keys().next().value!);
   features.set(num, list);
   return list;
@@ -224,45 +217,4 @@ export async function locatePage(num: string, idx: ManualIndex, photo: Buffer) {
   const file = (i: number) => path.join(manualDir(num), `${idx.pages[i].b}-${idx.pages[i].n}.jpg`);
   const hits = await findPage(await toGray(photo, 1600), await getFeatures(num), (i) => toGray(file(i), 640));
   return hits.map((h) => ({ b: idx.pages[h.i].b, n: idx.pages[h.i].n, sim: h.sim, cover: h.cover, inliers: h.inliers }));
-}
-
-/** Référence de moule sans variante ni décor : « 3069bpr0174 » → « 3069 » */
-const baseRef = (p: string) => /^\d+/.exec(p)?.[0] ?? p;
-
-/**
- * n° d'élément imprimé dans la notice → pièce(s) du set (clé « ref_couleur »).
- * Une seule clé = sûr ; plusieurs = à choisir ; aucune = pièce hors inventaire.
- */
-export async function elementResolver(parts: LegoPart[], inventory: Array<{ el: string; q: number }>) {
-  const key = (p: LegoPart) => `${p.partNum}_${p.colorId}`;
-  const known = new Map<string, string[]>();
-  const unknown: Array<{ el: string; q: number }> = [];
-  for (const { el, q } of inventory) {
-    if (known.has(el)) continue;
-    const info = await findElement(el).catch(() => null);
-    let hit = parts.find(
-      (p) =>
-        p.elementId === el ||
-        p.elementIds?.includes(el) ||
-        p.imgUrl.endsWith(`/${el}.jpg`) ||
-        (info && p.partNum === info.partNum && p.colorId === info.colorId)
-    );
-    if (!hit && info) {
-      // même pièce, autre variante de moule : acceptée seulement s'il n'y a pas d'ambiguïté
-      const near = parts.filter((p) => p.colorId === info.colorId && baseRef(p.partNum) === baseRef(info.partNum));
-      if (near.length === 1) hit = near[0];
-    }
-    if (hit) known.set(el, [key(hit)]);
-    else unknown.push({ el, q });
-  }
-  // Numéros absents du catalogue : par élimination parmi les pièces du set que rien ne réclame,
-  // en se servant de la quantité imprimée.
-  const used = new Set([...known.values()].flat());
-  const free = parts.filter((p) => !used.has(key(p)) && !/sticker/i.test(p.name));
-  for (const u of unknown) {
-    const same = free.filter((p) => p.quantity === u.q);
-    const alone = same.length === 1 && unknown.filter((x) => x.q === u.q).length === 1;
-    known.set(u.el, alone ? [key(same[0])] : (same.length ? same : free).slice(0, 8).map(key));
-  }
-  return async (el: string): Promise<string[]> => known.get(el) ?? [];
 }

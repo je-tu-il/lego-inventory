@@ -3,7 +3,7 @@ name: Mobile Build (iOS IPA + Android APK)
 on:
   push:
     branches: [main]
-    paths: ['mobile/**', '.github/workflows/mobile.yml']
+    paths: ['mobile/**', 'src/**', 'package-lock.json', 'vite.phone.config.ts', '.github/workflows/mobile.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,11 +17,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Prepare web bundle (www)
+      - name: Test and build the phone app (screens, engine, LEGO catalogue)
         run: |
-          cp -r mobile/www www
-          npm i --prefix /tmp/qr jsqr@1.4.0
-          cp /tmp/qr/node_modules/jsqr/dist/jsQR.js www/jsQR.js
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+          npm test
+          npm run phone:catalogue
+          npm run phone:build
+          mv dist-phone www
+          test -s www/index.html && test -s www/catalog/parts-255.bin && ls www/assets/*.wasm
       - uses: actions/upload-artifact@v4
         with:
           name: www
@@ -41,7 +45,7 @@ jobs:
       - name: Capacitor Android
         run: |
           mkdir -p /tmp/cap && cd /tmp/cap && npm init -y >/dev/null
-          npm i @capacitor/cli@7 @capacitor/core@7 @capacitor/android@7
+          npm i @capacitor/cli@7 @capacitor/core@7 @capacitor/android@7 @capacitor/filesystem@7 @capacitor/share@7
           cp -r $GITHUB_WORKSPACE/www $GITHUB_WORKSPACE/mobile/capacitor.config.json .
           npx cap add android
           sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
@@ -63,13 +67,13 @@ jobs:
       - name: Capacitor iOS (unsigned IPA)
         run: |
           mkdir -p /tmp/cap && cd /tmp/cap && npm init -y >/dev/null
-          npm i @capacitor/cli@7 @capacitor/core@7 @capacitor/ios@7
+          npm i @capacitor/cli@7 @capacitor/core@7 @capacitor/ios@7 @capacitor/filesystem@7 @capacitor/share@7
           cp -r $GITHUB_WORKSPACE/www $GITHUB_WORKSPACE/mobile/capacitor.config.json .
           npx cap add ios
           P=ios/App/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Pour photographier les pièces, le livret ou le QR code du PC." $P
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Pour photographier les pièces, le livret ou le QR code de la famille." $P
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string Pour choisir une photo de tes pièces." $P
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Pour trouver BrickVault sur ton ordinateur." $P
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Pour échanger tes sets avec les téléphones de ta famille et reprendre ceux de ton ordinateur." $P
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P
           [ -f $GITHUB_WORKSPACE/mobile/icon.png ] && cp $GITHUB_WORKSPACE/mobile/icon.png ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
           npx cap sync ios
@@ -89,7 +93,14 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: mobile-latest
-          name: Mobile build (latest)
+          name: BrickVault pour iPhone et Android
+          body: |
+            BrickVault fonctionne entièrement dans le téléphone : catalogue LEGO, sets, pièces manquantes et livrets, sans ordinateur ni compte.
+            Internet sert seulement à télécharger un livret ou une image la première fois.
+            Synchronisation directe et chiffrée entre les téléphones d'une famille (facultative).
+
+            - `BrickVault.ipa` : iPhone, à installer avec AltStore, SideStore, LiveContainer ou Sideloadly (non signé).
+            - `BrickVault.apk` : Android.
           prerelease: true
           files: |
             out/*.apk

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { imageSrc, LOCAL } from "@/lib/images";
 
 interface LegoImageProps {
   /** URLs essayées dans l'ordre : on passe à la suivante si une image ne charge pas */
@@ -27,13 +28,40 @@ export default function LegoImage({
 
   useEffect(() => setIndex(0), [list]);
 
+  // Dans l'app du téléphone, les images viennent de sa mémoire : chargées quand elles arrivent à l'écran
+  const holder = useRef<HTMLDivElement>(null);
+  const [local, setLocal] = useState<{ from: string; src: string } | null>(null);
+  const url = list[index];
+  useEffect(() => {
+    if (!LOCAL || !url || !holder.current) return;
+    let gone = false;
+    const seen = new IntersectionObserver(
+      (e) => {
+        if (!e.some((x) => x.isIntersecting)) return;
+        seen.disconnect();
+        imageSrc(url).then(
+          (src) => !gone && (src ? setLocal({ from: url, src }) : setIndex((i) => i + 1)),
+          () => !gone && setIndex((i) => i + 1)
+        );
+      },
+      { rootMargin: "300px" }
+    );
+    seen.observe(holder.current);
+    return () => {
+      gone = true;
+      seen.disconnect();
+    };
+  }, [url]);
+
   if (index >= list.length) {
     return <div className={placeholderClassName}>{placeholder ?? "LEGO"}</div>;
   }
 
+  if (LOCAL && local?.from !== url) return <div ref={holder} className={placeholderClassName ?? className} />;
+
   return (
     <img
-      src={list[index]}
+      src={LOCAL ? local!.src : url}
       alt={alt}
       loading="lazy"
       referrerPolicy="no-referrer"

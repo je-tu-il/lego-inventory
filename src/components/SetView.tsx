@@ -401,7 +401,7 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
       {(aiPhoto || aiError) && (
         <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center" onClick={closeAi}>
           <div
-            className="w-full sm:max-w-md bg-zinc-900 rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-zinc-800"
+            className="w-full sm:max-w-md max-h-[90dvh] overflow-y-auto bg-zinc-900 rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1rem,env(safe-area-inset-bottom))] border-t border-zinc-800"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3">
@@ -431,11 +431,12 @@ export default function SetView({ setId, rev, ownerName, meId, nameOf, onClose, 
                     <div key={`${c.partNum}_${c.colorId}`}>
                       <PartTile part={c} onTap={() => pickCandidate(c)} />
                       <p className="mt-1 text-[10px] text-center text-zinc-400 leading-tight">
-                        {Math.round(c.confidence * 100)}%{!c.inSet && " · hors set"}
+                        {c.confidence > 0 && `${Math.round(c.confidence * 100)}%`}{!c.inSet && " · hors set"}
                       </p>
                     </div>
                   ))}
                 </div>
+                {candidates.every((c) => !c.confidence) && <p className="mt-3 text-sm text-zinc-400">Triées par couleur, sans IA.</p>}
                 <p className="mt-3 text-[11px] text-zinc-500">Touchez la bonne pièce pour l&apos;ajouter aux manquantes (+1).</p>
               </>
             )}

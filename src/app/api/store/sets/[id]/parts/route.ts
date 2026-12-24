@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { lookupPartFromDumps } from "@/lib/rebrickable-dumps";
-import { countMissing, mutate, readStore, syncCheck } from "@/lib/store";
+import { countMissing, mutate, readStore, setMissing, syncCheck } from "@/lib/store";
 import type { LegoPart } from "@/types/lego";
 
 export const runtime = "nodejs";
@@ -41,7 +41,7 @@ export async function POST(request: Request, ctx: Ctx) {
       const colorId = info.color?.id ?? -1;
       const existing = set.parts.find((p) => p.partNum === info.partNum && p.colorId === colorId);
       if (existing) {
-        existing.missingQty = Math.min(existing.quantity, existing.missingQty + qty);
+        setMissing(existing, existing.missingQty + qty);
         set.updatedAt = new Date().toISOString();
         syncCheck(set, before);
         return existing;
@@ -54,6 +54,7 @@ export async function POST(request: Request, ctx: Ctx) {
         colorRgb: info.color?.rgb || "888888",
         quantity: qty,
         missingQty: qty,
+        at: new Date().toISOString(),
         imgUrl: info.imgUrl,
         elementId: info.elementId,
         elementIds: info.elementIds,
@@ -77,7 +78,7 @@ export async function POST(request: Request, ctx: Ctx) {
     const before = countMissing(set);
     const target =
       typeof body.missingQty === "number" ? body.missingQty : p.missingQty + (Number(body.delta) || 0);
-    p.missingQty = Math.max(0, Math.min(p.quantity, Math.round(target)));
+    setMissing(p, target);
     set.updatedAt = new Date().toISOString();
     syncCheck(set, before);
     return p;

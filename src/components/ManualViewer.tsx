@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Camera, ChevronLeft, ChevronRight, Loader2, Sparkles, X } from "lucide-react";
 import type { LegoPart } from "@/types/lego";
+import PageImage from "@/components/PageImage";
 import PartTile from "@/components/PartTile";
 import { api, canvasToJpeg, fileToCanvas, type FullSet } from "@/lib/client";
 
@@ -64,7 +65,6 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
   const fileRef = useRef<HTMLInputElement>(null);
   const touchX = useRef<number | null>(null);
   const placed = useRef(false);
-  const [retry, setRetry] = useState(0);
 
   const ready = manual.status === "ready" ? manual : null;
   const reading = ready?.progress !== undefined;
@@ -161,7 +161,6 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
     return () => window.removeEventListener("keydown", key);
   }, [go, pos]);
 
-  const src = (p?: Page) => (p && ready ? `/api/manual/${ready.num}/page?b=${p.b}&n=${p.n}` : undefined);
 
   function tap(it: Item) {
     const part = it.key ? byKey.get(it.key) : null;
@@ -268,7 +267,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
             <div className="grid grid-cols-2 gap-2">
               {located.guesses.map((r) => (
                 <button key={`${r.b}-${r.n}`} onClick={() => { open(r); setFile(null); setLocated(null); }} className="rounded-xl overflow-hidden bg-white cursor-pointer">
-                  <img src={`/api/manual/${ready.num}/page?b=${r.b}&n=${r.n}`} alt={`Page ${r.n}`} className="w-full" />
+                  <PageImage num={ready.num} b={r.b} n={r.n} alt={`Page ${r.n}`} className="w-full" />
                   <span className="block py-1 text-xs font-semibold text-zinc-900">Page {r.n}</span>
                 </button>
               ))}
@@ -283,14 +282,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
             <>
               <div className="relative w-full bg-white mx-auto" style={{ aspectRatio: page.r, maxWidth: `calc(62vh * ${page.r})` }}>
                 {reading && <Loader2 className="absolute inset-0 m-auto w-8 h-8 animate-spin text-zinc-400" aria-label="Page en préparation" />}
-                <img
-                  key={`${src(page)}${retry}`}
-                  src={`${src(page)}${retry ? `&r=${retry}` : ""}`}
-                  alt={`Page ${page.n}`}
-                  className="absolute inset-0 w-full h-full"
-                  draggable={false}
-                  onError={() => reading && setTimeout(() => setRetry((r) => r + 1), 800)}
-                />
+                <PageImage num={ready!.num} b={page.b} n={page.n} waiting={reading} alt={`Page ${page.n}`} className="absolute inset-0 w-full h-full" />
                 {page.items.map((it, i) => {
                   const part = it.key ? byKey.get(it.key) : undefined;
                   const m = part?.missingQty ?? 0;
@@ -353,7 +345,7 @@ export default function ManualViewer({ set, photo, onMissing, onAddElement, onId
             <ChevronRight className="w-6 h-6" />
           </button>
           {/* page suivante chargée d'avance */}
-          {pages[pos + 1] && <img src={src(pages[pos + 1])} alt="" className="hidden" />}
+          {pages[pos + 1] && <PageImage num={ready.num} b={pages[pos + 1].b} n={pages[pos + 1].n} alt="" className="hidden" />}
         </footer>
       )}
 

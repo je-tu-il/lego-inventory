@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { mutate, readStore } from "@/lib/store";
+import { mutate, readStore, setMissing } from "@/lib/store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,12 +30,12 @@ export async function PATCH(request: Request, ctx: Ctx) {
     const set = d.sets.find((s) => s.id === id);
     if (!set) return null;
     if (body.check === "complete" || body.check === "incomplete") {
-      if (body.check === "complete" && body.clearMissing) set.parts.forEach((p) => (p.missingQty = 0));
+      if (body.check === "complete" && body.clearMissing) set.parts.forEach((p) => p.missingQty && setMissing(p, 0));
       set.check = { status: body.check, at: new Date().toISOString(), by: String(body.by || set.ownerId) };
     } else {
       delete set.check;
     }
-    set.updatedAt = new Date().toISOString();
+    set.checkAt = set.updatedAt = new Date().toISOString();
     return { check: set.check ?? null };
   });
   if (!result) return NextResponse.json({ error: "Set introuvable." }, { status: 404 });
@@ -48,6 +48,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
   const ok = await mutate((d) => {
     const before = d.sets.length;
     d.sets = d.sets.filter((s) => s.id !== id);
+    if (d.sets.length !== before) d.deleted[id] = new Date().toISOString();
     return d.sets.length !== before;
   });
   return NextResponse.json({ ok });

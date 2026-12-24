@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { elementResolver, getManualIndex, getManualState, getPartialManual, manualNumber, startManual } from "@/lib/manual";
+import { elementResolver } from "@/lib/manual-elements";
+import { getManualIndex, getManualState, getPartialManual, manualNumber, startManual } from "@/lib/manual";
 import { readStore } from "@/lib/store";
 
 export const runtime = "nodejs";
