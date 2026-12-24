@@ -78,7 +78,7 @@ jobs:
           [ -f $GITHUB_WORKSPACE/mobile/icon.png ] && cp $GITHUB_WORKSPACE/mobile/icon.png ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
           npx cap sync ios
           cd ios/App
-          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION=1 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           mkdir -p Payload && cp -r build/Build/Products/Release-iphoneos/App.app Payload/
           zip -qr $GITHUB_WORKSPACE/BrickVault.ipa Payload
       - uses: actions/upload-artifact@v4
