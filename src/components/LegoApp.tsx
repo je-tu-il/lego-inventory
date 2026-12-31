@@ -1,14 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, AlertTriangle, Blocks, Check, Loader2, Package, Plus, ScanSearch, Search, Users, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Blocks, Check, Loader2, Package, Plus, ScanSearch, Search, ShieldCheck, Users, X } from "lucide-react";
 import type { LegoSet, SetSearchResult } from "@/types/lego";
 import LegoImage, { setImageSources } from "@/components/LegoImage";
+import { LegalModal } from "@/components/LegalModal";
 import QrShareButton from "@/components/QrShareButton";
 import SetView from "@/components/SetView";
 import MissingTab, { type MissingEntry } from "@/components/MissingTab";
 import PileFinder from "@/components/PileFinder";
 import { api, setStatus, type Profile, type SetStatus, type SetSummary } from "@/lib/client";
+import { TRADEMARK_DISCLAIMER, toggleLang, useLang } from "@/lib/i18n";
 
 const PROFILE_KEY = "brickvault_profile_id";
 const LEGACY_KEY = "brickvault_sets_v1";
@@ -17,6 +19,8 @@ type Tab = "sets" | "missing" | "pile";
 type Scope = "me" | "all";
 
 export default function LegoApp() {
+  const [lang] = useLang();
+  const isEn = lang === "en";
   const [loaded, setLoaded] = useState(false);
   const [offline, setOffline] = useState(false);
   const [profiles, setProfiles] = useState<Profile[]>([]);
@@ -191,15 +195,23 @@ export default function LegoApp() {
               onClick={() => setScope("all")}
               className={`px-2.5 py-1.5 rounded-lg font-semibold flex items-center gap-1 cursor-pointer ${scope === "all" ? "bg-zinc-100 text-zinc-900" : "text-zinc-400"}`}
             >
-              <Users className="w-3.5 h-3.5" /> Famille
+              <Users className="w-3.5 h-3.5" /> {isEn ? "Family" : "Famille"}
             </button>
           </div>
           <div className="ml-auto flex items-center gap-1.5">
-            {offline && <span className="text-[10px] text-red-300">hors ligne</span>}
+            {offline && <span className="text-[10px] text-red-300">{isEn ? "offline" : "hors ligne"}</span>}
+            <button
+              onClick={() => toggleLang()}
+              title={isEn ? "Switch language (FR/EN)" : "Changer de langue (FR/EN)"}
+              aria-label={isEn ? "Switch language" : "Changer de langue"}
+              className="h-9 px-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-zinc-200 cursor-pointer"
+            >
+              {isEn ? "🇬🇧 EN" : "🇫🇷 FR"}
+            </button>
             <QrShareButton />
             <button
               onClick={() => setChoosingProfile(true)}
-              title="Changer de personne"
+              title={isEn ? "Switch profile" : "Changer de personne"}
               className="w-9 h-9 rounded-full text-sm font-bold text-zinc-950 cursor-pointer"
               style={{ backgroundColor: me.color }}
             >
@@ -256,10 +268,10 @@ export default function LegoApp() {
             active={tab === "missing"}
             onClick={() => setTab("missing")}
             icon={<AlertCircle className="w-5 h-5" />}
-            label="Manquantes"
+            label={isEn ? "Missing" : "Manquantes"}
             badge={totalMissing}
           />
-          <NavButton active={tab === "pile"} onClick={() => setTab("pile")} icon={<ScanSearch className="w-5 h-5" />} label="Chercher" />
+          <NavButton active={tab === "pile"} onClick={() => setTab("pile")} icon={<ScanSearch className="w-5 h-5" />} label={isEn ? "Find" : "Chercher"} />
         </div>
       </nav>
 
@@ -322,8 +334,11 @@ function ProfilePicker({
   onChoose: (p: Profile) => void;
   onCreated: (p: Profile) => void;
 }) {
+  const [lang] = useLang();
+  const isEn = lang === "en";
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showLegal, setShowLegal] = useState(false);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
@@ -338,11 +353,26 @@ function ProfilePicker({
   }
 
   return (
-    <div className="min-h-dvh flex flex-col items-center justify-center p-6 gap-6">
+    <div className="min-h-dvh flex flex-col items-center justify-center p-6 gap-5">
+      <div className="absolute top-[max(1rem,env(safe-area-inset-top))] right-4">
+        <button
+          onClick={() => toggleLang()}
+          className="h-9 px-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs font-bold text-zinc-200 cursor-pointer"
+        >
+          {isEn ? "🇬🇧 EN" : "🇫🇷 FR"}
+        </button>
+      </div>
       <div className="w-14 h-14 rounded-2xl bg-amber-400 text-zinc-950 flex items-center justify-center">
         <Blocks className="w-7 h-7" />
       </div>
-      <h1 className="text-xl font-bold">Qui utilise BrickVault ?</h1>
+      <div className="text-center space-y-1">
+        <h1 className="text-xl font-bold">{isEn ? "Who is using StudShelf?" : "Qui utilise StudShelf ?"}</h1>
+        <p className="text-xs text-zinc-400 max-w-xs">
+          {isEn
+            ? "Offline brick set inventory, manuals & missing piece tracker."
+            : "Inventaire hors ligne de sets de briques, livrets et pièces manquantes."}
+        </p>
+      </div>
       {profiles.length > 0 && (
         <div className="flex flex-wrap justify-center gap-4">
           {profiles.map((p) => (
@@ -362,7 +392,7 @@ function ProfilePicker({
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder={profiles.length ? "Ajouter une personne" : "Votre prénom"}
+          placeholder={profiles.length ? (isEn ? "Add a person" : "Ajouter une personne") : (isEn ? "Your first name" : "Votre prénom")}
           className="flex-1 px-3 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-base focus:outline-none focus:border-amber-400"
         />
         <button disabled={busy || !name.trim()} className="px-4 rounded-xl bg-amber-400 text-zinc-950 font-bold cursor-pointer disabled:opacity-50">
@@ -371,9 +401,20 @@ function ProfilePicker({
       </form>
       {canCancel && (
         <button onClick={onCancel} className="text-sm text-zinc-400 cursor-pointer">
-          Annuler
+          {isEn ? "Cancel" : "Annuler"}
         </button>
       )}
+      <div className="mt-4 max-w-sm text-center space-y-2">
+        <p className="text-[11px] text-zinc-500 leading-relaxed">{TRADEMARK_DISCLAIMER[lang]}</p>
+        <button
+          onClick={() => setShowLegal(true)}
+          className="inline-flex items-center gap-1.5 text-xs text-amber-400 underline cursor-pointer"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          {isEn ? "Privacy Policy & Terms" : "Confidentialité & Conditions"}
+        </button>
+      </div>
+      {showLegal && <LegalModal onClose={() => setShowLegal(false)} />}
     </div>
   );
 }
@@ -395,6 +436,8 @@ function SetsTab({
   onOpen: (id: string) => void;
   onAdded: (id: string) => void;
 }) {
+  const [lang] = useLang();
+  const isEn = lang === "en";
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SetSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -450,7 +493,7 @@ function SetsTab({
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Ajouter un set : n° ou nom (ex: 41230)"
+          placeholder={isEn ? "Add a set: number or name (e.g. 41230)" : "Ajouter un set : n° ou nom (ex: 41230)"}
           className="w-full pl-9 pr-9 py-3 rounded-xl bg-zinc-900 border border-zinc-800 text-base focus:outline-none focus:border-amber-400"
         />
         {query && (
@@ -510,10 +553,10 @@ function SetsTab({
         <div className="mt-3 flex gap-1.5 overflow-x-auto -mx-3 px-3 text-xs">
           {(
             [
-              ["all", "Tous", "bg-zinc-100 text-zinc-900"],
-              ["todo", "À vérifier", "bg-zinc-100 text-zinc-900"],
-              ["complete", "Complets", "bg-emerald-500 text-zinc-950"],
-              ["incomplete", "Incomplets", "bg-red-600 text-white"],
+              ["all", isEn ? "All" : "Tous", "bg-zinc-100 text-zinc-900"],
+              ["todo", isEn ? "To check" : "À vérifier", "bg-zinc-100 text-zinc-900"],
+              ["complete", isEn ? "Complete" : "Complets", "bg-emerald-500 text-zinc-950"],
+              ["incomplete", isEn ? "Incomplete" : "Incomplets", "bg-red-600 text-white"],
             ] as const
           ).map(([key, label, active]) => (
             <button
@@ -535,9 +578,9 @@ function SetsTab({
         )}
         {sets.length === 0 ? (
           <p className="py-12 text-center text-sm text-zinc-500">
-            Aucun set pour l&apos;instant.
+            {isEn ? "No sets yet." : "Aucun set pour l'instant."}
             <br />
-            Tapez le numéro écrit sur la boîte ci-dessus.
+            {isEn ? "Type the set number printed on the box above." : "Tapez le numéro écrit sur la boîte ci-dessus."}
           </p>
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
@@ -593,6 +636,7 @@ function SetsTab({
           </div>
         )}
       </div>
+      <p className="mt-8 text-center text-[11px] text-zinc-600 px-2">{TRADEMARK_DISCLAIMER[lang]}</p>
     </div>
   );
 }

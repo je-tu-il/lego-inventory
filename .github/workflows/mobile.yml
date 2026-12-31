@@ -3,7 +3,6 @@ name: Mobile Build (iOS IPA + Android APK)
 on:
   push:
     branches: [main]
-    paths: ['mobile/**', 'src/**', 'package-lock.json', 'vite.phone.config.ts', '.github/workflows/mobile.yml']
   workflow_dispatch:
 
 permissions:
@@ -17,7 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Test and build the phone app (screens, engine, LEGO catalogue)
+      - name: Test and build the phone app (screens, engine, brick catalogue)
         run: |
           npm ci --ignore-scripts
           npx tsc --noEmit
@@ -51,9 +50,9 @@ jobs:
           sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n</manifest>#' android/app/src/main/AndroidManifest.xml
           [ -f $GITHUB_WORKSPACE/mobile/icon.png ] && for d in android/app/src/main/res/mipmap-*; do cp $GITHUB_WORKSPACE/mobile/icon.png $d/ic_launcher.png; cp $GITHUB_WORKSPACE/mobile/icon.png $d/ic_launcher_round.png; rm -f $d/ic_launcher_foreground.png; done; rm -rf android/app/src/main/res/mipmap-anydpi-v26 || true
           cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/BrickVault.apk
+          cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/StudShelf.apk
       - uses: actions/upload-artifact@v4
-        with: { name: android-apk, path: BrickVault.apk }
+        with: { name: android-apk, path: StudShelf.apk }
 
   ios:
     needs: web
@@ -71,18 +70,20 @@ jobs:
           cp -r $GITHUB_WORKSPACE/www $GITHUB_WORKSPACE/mobile/capacitor.config.json .
           npx cap add ios
           P=ios/App/App/Info.plist
-          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Pour photographier les pièces, le livret ou le QR code de la famille." $P
-          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string Pour choisir une photo de tes pièces." $P
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Pour échanger tes sets avec les téléphones de ta famille et reprendre ceux de ton ordinateur." $P
-          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" $P
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string Photograph building bricks, manuals, or your family pairing QR code." $P
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string Choose a brick pile photo from your library to locate missing pieces." $P
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string Sync brick sets directly with family devices or import from your local PC on the same Wi-Fi." $P
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" $P
+          /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" $P
           [ -f $GITHUB_WORKSPACE/mobile/icon.png ] && cp $GITHUB_WORKSPACE/mobile/icon.png ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
           npx cap sync ios
           cd ios/App
-          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build MARKETING_VERSION=1.0.0 CURRENT_PROJECT_VERSION=1 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+          xcodebuild -workspace App.xcworkspace -scheme App -configuration Release -sdk iphoneos -derivedDataPath build MARKETING_VERSION=1.1.0 CURRENT_PROJECT_VERSION=2 CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
           mkdir -p Payload && cp -r build/Build/Products/Release-iphoneos/App.app Payload/
-          zip -qr $GITHUB_WORKSPACE/BrickVault.ipa Payload
+          cp $GITHUB_WORKSPACE/PrivacyInfo.xcprivacy Payload/App.app/PrivacyInfo.xcprivacy
+          zip -qr $GITHUB_WORKSPACE/StudShelf.ipa Payload
       - uses: actions/upload-artifact@v4
-        with: { name: ios-ipa, path: BrickVault.ipa }
+        with: { name: ios-ipa, path: StudShelf.ipa }
 
   release:
     needs: [android, ios]
@@ -93,14 +94,13 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: mobile-latest
-          name: BrickVault pour iPhone et Android
+          name: StudShelf (BrickVault) Mobile Build (v1.1.0)
           body: |
-            BrickVault fonctionne entièrement dans le téléphone : catalogue LEGO, sets, pièces manquantes et livrets, sans ordinateur ni compte.
-            Internet sert seulement à télécharger un livret ou une image la première fois.
-            Synchronisation directe et chiffrée entre les téléphones d'une famille (facultative).
+            StudShelf — Offline Building Brick Inventory, Manuals & Missing Piece Tracker (v1.1.0).
+            Compatible with building brick sets. Not affiliated with or endorsed by the LEGO® Group.
 
-            - `BrickVault.ipa` : iPhone, à installer avec AltStore, SideStore, LiveContainer ou Sideloadly (non signé).
-            - `BrickVault.apk` : Android.
+            - `StudShelf.ipa`: iOS build (includes PrivacyInfo.xcprivacy).
+            - `StudShelf.apk`: Android build.
           prerelease: true
           files: |
             out/*.apk

@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Camera, CameraOff, Crosshair, ImageIcon, Loader2, Minus, RotateCcw, ScanSearch } from "lucide-react";
+import { Camera, CameraOff, Crosshair, ImageIcon, Loader2, Minus, RotateCcw, ScanSearch, Sparkles } from "lucide-react";
 import PartTile from "@/components/PartTile";
 import type { MissingEntry } from "@/components/MissingTab";
+import { useLang } from "@/lib/i18n";
+import { consumeAiScan, getAiQuota, useMonetization } from "@/lib/monetization";
 import {
   api,
   canvasToJpeg,
@@ -51,6 +53,10 @@ const ZOOM_KEY = "brickvault_zoom_check";
 type Phase = "idle" | "scan" | "refine";
 
 export default function PileFinder({ entries, preselect, onFound }: PileFinderProps) {
+  const [lang] = useLang();
+  const isEn = lang === "en";
+  const mon = useMonetization();
+  const quota = getAiQuota(mon);
   const [selected, setSelected] = useState<string[]>([]);
   const [phase, setPhase] = useState<Phase>("idle");
   const busy = phase !== "idle";
@@ -167,6 +173,7 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
 
         found = dedupe(found).sort((a, b) => b.confidence - a.confidence);
         setMatches(found);
+        consumeAiScan();
         setLastCost({ tokens, ms: Date.now() - t0, calls });
         setTotalTokens((n) => n + tokens);
 
@@ -307,22 +314,38 @@ export default function PileFinder({ entries, preselect, onFound }: PileFinderPr
   if (entries.length === 0) {
     return (
       <div className="py-14 text-center text-zinc-500 text-sm">
-        Aucune pièce manquante à chercher.
+        {isEn ? "No missing pieces to search for yet." : "Aucune pièce manquante à chercher."}
         <br />
-        Marquez d&apos;abord des pièces manquantes dans vos sets.
+        {isEn ? "Mark missing pieces inside your sets first." : "Marquez d'abord des pièces manquantes dans vos sets."}
       </div>
     );
   }
 
-  const phaseLabel = phase === "scan" ? "Recherche…" : phase === "refine" ? "Vérification de près…" : "";
+  const phaseLabel =
+    phase === "scan"
+      ? isEn
+        ? "Scanning…"
+        : "Recherche…"
+      : phase === "refine"
+        ? isEn
+          ? "Zoom checking…"
+          : "Vérification de près…"
+        : "";
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-lg font-bold">Chercher dans un tas</h2>
-        <p className="text-xs text-zinc-400">
-          Choisissez les pièces à chercher ({targets.length}/{MAX_TARGETS}), puis photographiez ou filmez le tas.
-        </p>
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-bold">{isEn ? "Find in brick pile" : "Chercher dans un tas"}</h2>
+          <p className="text-xs text-zinc-400">
+            {isEn
+              ? `Pick target pieces (${targets.length}/${MAX_TARGETS}), then take a photo or use live camera.`
+              : `Choisissez les pièces à chercher (${targets.length}/${MAX_TARGETS}), puis photographiez ou filmez le tas.`}
+          </p>
+        </div>
+        <span className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-[11px] font-semibold text-amber-300">
+          <Sparkles className="w-3 h-3" /> {quota.remaining}/{quota.limit}
+        </span>
       </div>
 
       <div className="flex gap-2 overflow-x-auto pb-1 -mx-3 px-3">
